@@ -5,7 +5,7 @@ export default defineConfig({
   // Chrome 的"加载已解压扩展"选择器默认隐藏点开头目录，
   // 所以输出到不带点的 output/ 而非 WXT 默认的 .output/。
   outDir: "output",
-  extensionApi: "chrome",
+  browser: "chrome",
   modules: [],
   manifestVersion: 3,
   manifest: {

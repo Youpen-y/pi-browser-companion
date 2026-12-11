@@ -6,6 +6,8 @@
  */
 
 import { defineBackground } from "wxt/utils/define-background";
+// Typed alias for the extension API (on Chrome this *is* the global `chrome`).
+import { browser as chrome, type Browser } from "wxt/browser";
 import type { BridgeToExtension, PageContext, AppState, ChatMessage, PageModsStatus } from "../../src/shared/types";
 import { storage } from "wxt/utils/storage";
 
@@ -32,7 +34,7 @@ export default defineBackground({
 
     // Connected side panel ports. We broadcast both full-state snapshots and
     // lightweight streaming deltas so single large outputs never hit port size limits.
-    const ports = new Set<chrome.runtime.Port>();
+    const ports = new Set<Browser.runtime.Port>();
 
     function broadcast(msg: Record<string, unknown>) {
       for (const port of ports) {
@@ -847,7 +849,7 @@ export default defineBackground({
     chrome.commands.onCommand.addListener((command) => {
       if (command === "toggle_side_panel") {
         chrome.sidePanel
-          .open({})
+          .open({ windowId: chrome.windows.WINDOW_ID_CURRENT })
           .catch((err) => console.warn("[bg] Failed to open side panel:", err));
       }
     });

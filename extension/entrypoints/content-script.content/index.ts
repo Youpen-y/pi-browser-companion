@@ -6,6 +6,8 @@
  */
 
 import { defineContentScript } from "wxt/utils/define-content-script";
+// Typed alias for the extension API (on Chrome this *is* the global `chrome`).
+import { browser as chrome } from "wxt/browser";
 import type { PageContext } from "../../src/shared/types";
 
 export default defineContentScript({
@@ -55,7 +57,7 @@ export default defineContentScript({
         const result = extractArticle();
         if (result) {
           Object.assign(ctx, result);
-          ctx.length = result.textContent.length;
+          ctx.length = (result.textContent ?? "").length;
           return ctx;
         }
       }
@@ -111,11 +113,19 @@ export default defineContentScript({
     const DARK_RULES = `\nhtml { filter: invert(1) hue-rotate(180deg); background: #fff; }\nimg, video, canvas, svg, [style*="background-image"] { filter: invert(1) hue-rotate(180deg); }\n`;
     const DARK_MARKER = "/* pi-dark-mode */";
 
+    /** Shape of the stored map: origin → snapshot. */
+    type CssMap = Record<string, { css: string; applied: boolean; updatedAt: number }>;
+
+    /** Read the whole origin → snapshot map (typed; chrome.storage returns `{}`). */
+    async function readCssMap(): Promise<CssMap> {
+      const all = await chrome.storage.local.get(PAGE_CSS_KEY);
+      return ((all as Record<string, unknown>)[PAGE_CSS_KEY] as CssMap | undefined) ?? {};
+    }
+
     /** Read the per-origin CSS snapshot from storage. */
     async function readOriginMods(): Promise<{ css: string; applied: boolean } | null> {
       try {
-        const all = await chrome.storage.local.get(PAGE_CSS_KEY);
-        const map = all[PAGE_CSS_KEY] || {};
+        const map = await readCssMap();
         return map[location.origin] ?? null;
       } catch {
         return null;
@@ -125,8 +135,7 @@ export default defineContentScript({
     /** Write the per-origin CSS snapshot to storage and report new status. */
     async function writeOriginMods(css: string, applied: boolean): Promise<void> {
       try {
-        const all = await chrome.storage.local.get(PAGE_CSS_KEY);
-        const map = all[PAGE_CSS_KEY] || {};
+        const map = await readCssMap();
         map[location.origin] = { css, applied, updatedAt: Date.now() };
         await chrome.storage.local.set({ [PAGE_CSS_KEY]: map });
       } catch { /* ignore quota errors */ }
@@ -136,8 +145,7 @@ export default defineContentScript({
     /** Remove this origin's snapshot from storage. */
     async function clearOriginMods(): Promise<void> {
       try {
-        const all = await chrome.storage.local.get(PAGE_CSS_KEY);
-        const map = all[PAGE_CSS_KEY] || {};
+        const map = await readCssMap();
         delete map[location.origin];
         await chrome.storage.local.set({ [PAGE_CSS_KEY]: map });
       } catch { /* ignore */ }
