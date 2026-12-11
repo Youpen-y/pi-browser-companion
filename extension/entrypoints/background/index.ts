@@ -532,6 +532,28 @@ export default defineBackground({
     //  Page Context & Tool Forwarding
     // ═══════════════════════════════════════════════════════════════════
 
+    /**
+     * Message the content script of `tabId`, injecting it first when the tab has none. Chrome does
+     * not inject content scripts into tabs that were already open when the extension was (re)loaded,
+     * so after a reload the first page tool call would otherwise fail with "Receiving end does not
+     * exist" until the user refreshes the tab.
+     */
+    async function messageContentScript(tabId: number, message: unknown): Promise<any> {
+      try {
+        return await chrome.tabs.sendMessage(tabId, message);
+      } catch (err) {
+        const text = (err as Error).message ?? "";
+        if (!/Receiving end does not exist|Could not establish connection/.test(text)) throw err;
+        // WXT types `files` as the known public paths; the manifest's content script is one of them.
+        type ScriptFiles = NonNullable<Parameters<typeof chrome.scripting.executeScript>[0]["files"]>;
+        const file = chrome.runtime.getManifest().content_scripts?.[0]?.js?.[0] as ScriptFiles[number] | undefined;
+        if (!file) throw err;
+        console.log(`[bg] Tab ${tabId} has no content script yet — injecting and retrying`);
+        await chrome.scripting.executeScript({ target: { tabId }, files: [file] });
+        return await chrome.tabs.sendMessage(tabId, message);
+      }
+    }
+
     async function getPageContext(): Promise<PageContext | null> {
       try {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -540,7 +562,7 @@ export default defineBackground({
         // Try content script first (works on regular web pages)
         try {
           const resp = await Promise.race([
-            chrome.tabs.sendMessage(tab.id, { type: "get_page_context" }),
+            messageContentScript(tab.id, { type: "get_page_context" }),
             new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000)),
           ]);
           if ((resp as any)?.pageContext) {
@@ -571,7 +593,7 @@ export default defineBackground({
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         if (!tab?.id) return;
         const resp = await Promise.race([
-          chrome.tabs.sendMessage(tab.id, { type: "get_page_mods_status" }),
+          messageContentScript(tab.id, { type: "get_page_mods_status" }),
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
         ]);
         if (resp && typeof resp === "object" && "origin" in resp) {
@@ -655,7 +677,7 @@ export default defineBackground({
         // ── Normal flow: forward to content script ──
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         if (!tab?.id) throw new Error("No active tab");
-        const resp = await chrome.tabs.sendMessage(tab.id, { type: "execute_tool", toolCallId, toolName, args });
+        const resp = await messageContentScript(tab.id, { type: "execute_tool", toolCallId, toolName, args });
         send({
           type: "tool_result",
           toolCallId,
@@ -690,7 +712,7 @@ export default defineBackground({
 
         // Step 1: find element via content script
         const coords = await Promise.race([
-          chrome.tabs.sendMessage(tab.id, { type: "get_element_coords", selector, text }),
+          messageContentScript(tab.id, { type: "get_element_coords", selector, text }),
           new Promise<null>((resolve) => setTimeout(() => resolve(null), timeout)),
         ]);
         if (!coords || (coords as any).error) {
@@ -860,7 +882,7 @@ export default defineBackground({
           try {
             const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
             if (tab?.id) {
-              await chrome.tabs.sendMessage(tab.id, { type: "toggle_page_mods", action: msg.action });
+              await messageContentScript(tab.id, { type: "toggle_page_mods", action: msg.action });
             }
           } catch { /* ignore */ }
           sendResponse(true);
@@ -871,7 +893,7 @@ export default defineBackground({
           try {
             const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
             if (tab?.id) {
-              await chrome.tabs.sendMessage(tab.id, { type: "revert_page_mods" });
+              await messageContentScript(tab.id, { type: "revert_page_mods" });
             }
           } catch { /* ignore */ }
           sendResponse(true);
