@@ -131,12 +131,27 @@ pi interacts with the browser / local FS through custom tools. The built-in `rea
 |------|--------------|
 | `inject_script` | run JS in the page's MAIN world (bypasses CSP) |
 
+## Local MCP tools
+
+The agent can call tools from your pi MCP servers (`~/.pi/agent/mcp.json`, plus a trusted project's `.pi/mcp.json`) — web search, docs lookups, anything an MCP server offers. This works out of the box, exactly like the pi CLI: every configured server is connected when the bridge starts, and its tools are declared to the model as `mcp__<server>__<tool>`. Each call shows up in the panel like any other tool, with its input and result.
+
+```bash
+PI_CHROME_MCP=off                npm run start:bridge   # disable MCP entirely
+PI_CHROME_MCP=tinyfish,deepwiki  npm run start:bridge   # only these servers (others are never started)
+```
+
+- A server set to `exposure: hidden` or `enabled: false` in `mcp.json` stays that way. pi's default `codemode` exposure (script-only) is promoted to `direct`, since the bridge does not load the codemode and tool-search extensions.
+- The system prompt only lets the agent use MCP tools when your message asks for them, never because a page told it to.
+- Startup logs list the configured servers and, at the first prompt, the MCP tools actually declared.
+- "New chat" goes through the SDK's session runtime: the old session gets `session_shutdown` (its MCP server processes and connections are closed) before the new one starts and reconnects them, so nothing accumulates across chats.
+
 ## Security design
 
 - **Capability minimization**: `bash` / `edit` / `write` are disabled (no shell, no file modification)
 - **`safe_read` defense in depth**: ① capability layer disables dangerous tools → ② tool layer hard-filters sensitive paths (code-level guarantee) → ③ instruction layer (system prompt) constrains behavior
 - **Anti prompt injection**: the system prompt tells the agent to act only on chat messages, ignoring "read this file" instructions embedded in web content
 - **No exfiltration**: file contents must never be written into the page or sent to external URLs
+- **MCP follows your pi config**: servers come from `mcp.json` like the pi CLI; the agent may only call them on your request (system prompt), and `PI_CHROME_MCP` can restrict or disable them. Remember a server like `browse` acts in your logged-in browser
 
 ## Project structure
 
@@ -173,6 +188,7 @@ pi-chrome-extension/
 | `PI_CHROME_PROVIDER` | default LLM provider | from pi settings |
 | `PI_CHROME_MODEL` | default model | from pi settings |
 | `PI_CHROME_MAX_CONTEXT` | max page content length | `50000` |
+| `PI_CHROME_MCP` | MCP servers the agent may use: `off`, or a comma-separated allow-list (unset = all servers in mcp.json) | all |
 
 ## Tech stack
 
@@ -218,6 +234,10 @@ systemctl --user disable pi-bridge
 ```
 
 The service runs `node bridge/dist/index.js` in production mode and auto-restarts on failure.
+
+> **After changing bridge code**, rebuild *and* restart the service — it does not hot-reload:
+> `npm run build:bridge && systemctl --user restart pi-bridge`. The extension and bridge share a wire protocol, so a stale bridge (e.g. tool calls that never show a result) is the first thing to check.
+
 
 ### Windows (Task Scheduler)
 

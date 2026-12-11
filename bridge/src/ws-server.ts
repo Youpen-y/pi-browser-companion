@@ -39,6 +39,8 @@ function summarizeToolResult(result: unknown): ToolResultSummary {
 export class BridgeServer {
   private config: BridgeConfig;
   private wss: WsServer | null = null;
+  /** The extension connection that last showed activity; tool calls go there instead of everyone. */
+  private activeClient: WebSocket | null = null;
   private httpServer: Server | null = null;
   private agent: PiAgent | null = null;
   private connections = new Set<WebSocket>();
@@ -193,7 +195,12 @@ export class BridgeServer {
           toolName,
           args,
         };
-        this.broadcast(toolCall);
+        // Route to the extension that last showed activity (prompt, page context, tool result).
+        // Broadcasting made every connected extension execute the call — e.g. a second Chrome
+        // profile or a dev harness — and the fastest (often failing) answer won.
+        const target = this.activeClient;
+        if (target && target.readyState === WebSocket.OPEN) this.sendJson(target, toolCall);
+        else this.broadcast(toolCall);
       },
     });
 
@@ -215,6 +222,9 @@ export class BridgeServer {
         for (const line of lines) {
           if (!line) continue;
           const msg: ExtensionToBridge = JSON.parse(line);
+          if (["prompt", "steer", "follow_up", "page_context_update", "tool_result"].includes(msg.type)) {
+            this.activeClient = ws;
+          }
           this.handleMessage(ws, msg);
         }
       } catch (err) {
@@ -228,6 +238,7 @@ export class BridgeServer {
 
     ws.on("close", () => {
       this.connections.delete(ws);
+      if (this.activeClient === ws) this.activeClient = null;
       console.log(`[bridge] Client disconnected (total: ${this.connections.size})`);
     });
 
@@ -442,7 +453,7 @@ export class BridgeServer {
       msg.type === "prompt"
         ? `message="${msg.message.substring(0, 60)}${msg.message.length > 60 ? "…" : ""}"`
         : msg.type === "tool_result"
-          ? `toolCallId=${msg.toolCallId}`
+          ? `toolCallId=${msg.toolCallId} isError=${msg.isError ?? false} text="${(msg.content.find((c) => c.type === "text")?.text ?? "").replace(/\s+/g, " ").slice(0, 80)}"`
           : msg.type === "page_context_update"
             ? `title="${msg.pageContext.title.substring(0, 50)}…"`
             : "";
@@ -463,7 +474,13 @@ export class BridgeServer {
               ? "—"
               : msg.type === "turn_end"
                 ? "—"
-                : "";
+                : msg.type === "tool_execution_start"
+                  ? `tool=${msg.toolName} id=${msg.toolCallId}`
+                  : msg.type === "tool_execution_end"
+                    ? `tool=${msg.toolName} ${msg.isError ? "ERROR" : "ok"} ${msg.durationMs ?? "?"}ms`
+                    : msg.type === "tool_call"
+                      ? `tool=${msg.toolName} id=${msg.toolCallId}`
+                      : "";
     console.log(`  ▶ SEND ${type}${detail ? " " + detail : ""}`);
   }
 

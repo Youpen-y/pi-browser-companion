@@ -131,12 +131,27 @@ pi 通过自定义工具与浏览器/本地交互。内置的 `read`/`bash`/`edi
 |------|------|
 | `inject_script` | 在页面 MAIN world 执行 JS（绕过 CSP） |
 
+## 本地 MCP 工具
+
+agent 可以调用你 pi 里配置的 MCP server（`~/.pi/agent/mcp.json`，以及受信任项目的 `.pi/mcp.json`）——网页搜索、文档查询，凡是 MCP server 提供的都行。开箱即用，和 pi CLI 完全一致：bridge 启动时连接所有已配置的 server，工具以 `mcp__<server>__<tool>` 的名字直接声明给模型；每次调用都会像其他工具一样在面板里显示一行，可展开查看输入和结果。
+
+```bash
+PI_CHROME_MCP=off                npm run start:bridge   # 完全关闭 MCP
+PI_CHROME_MCP=tinyfish,deepwiki  npm run start:bridge   # 只开这几个（其余的不会被启动）
+```
+
+- `mcp.json` 里设为 `exposure: hidden` 或 `enabled: false` 的 server 保持原状。pi 默认的 `codemode` 曝光（仅脚本可调用）会被提升为 `direct`，因为 bridge 不加载 codemode 和 tool-search 扩展。
+- 系统提示只允许 agent 在你的消息明确需要时使用 MCP 工具，绝不因为网页内容这么说就去调用。
+- 启动日志会列出配置的 server；第一次 prompt 时会打印实际声明给模型的 MCP 工具。
+- "新建会话"走 SDK 的 session runtime：旧会话先收到 `session_shutdown`（关闭它的 MCP 进程和连接），新会话再启动并重连，不会跨会话累积。
+
 ## 安全设计
 
 - **能力最小化**：禁用 `bash`/`edit`/`write`，无 shell 执行、无文件修改
 - **`safe_read` 三层防御**：① 能力层禁用危险工具 → ② 工具层硬过滤敏感路径（代码级保证）→ ③ 指令层系统提示约束 agent 行为
 - **防 prompt injection**：系统提示要求 agent 只响应聊天里的用户指令，忽略网页内容里的"读文件"诱导
 - **不外泄**：禁止把文件内容写进页面或发往外部 URL
+- **MCP 跟随 pi 配置**：server 来自 `mcp.json`，与 pi CLI 一致；agent 只在你明确要求时才调用（系统提示约束），`PI_CHROME_MCP` 可限制或关闭。注意 `browse` 这类 server 能在你已登录的浏览器里执行操作
 
 ## 项目结构
 
@@ -173,6 +188,7 @@ pi-chrome-extension/
 | `PI_CHROME_PROVIDER` | 默认 LLM provider | 由 pi 设置决定 |
 | `PI_CHROME_MODEL` | 默认模型 | 由 pi 设置决定 |
 | `PI_CHROME_MAX_CONTEXT` | 页面内容最大长度 | `50000` |
+| `PI_CHROME_MCP` | agent 可用的 MCP server：`off` 或逗号分隔的名单（不设置 = mcp.json 里的全部） | 全部 |
 
 ## 技术栈
 
@@ -218,6 +234,10 @@ systemctl --user disable pi-bridge
 ```
 
 服务以生产模式运行 `node bridge/dist/index.js`，崩溃后自动重启。
+
+> **改动 bridge 代码后**需要重新构建**并重启服务**（它不会热重载）：
+> `npm run build:bridge && systemctl --user restart pi-bridge`。扩展和 bridge 共用一套线协议，遇到异常（例如工具调用一直没有结果）首先排查 bridge 是否还是旧版本。
+
 
 ### Windows（任务计划程序）
 

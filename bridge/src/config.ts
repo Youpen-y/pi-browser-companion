@@ -19,6 +19,12 @@ export interface BridgeConfig {
   defaultThinkingLevel?: string;
   /** Session storage directory */
   sessionDir?: string;
+  /**
+   * MCP servers (from the agent dir's mcp.json and a trusted project's .pi/mcp.json) the agent may
+   * use, like the pi CLI: "all" (default), a list of server names, or "off". The system prompt only
+   * lets the agent call them on the user's request — a page cannot ask for them.
+   */
+  mcpServers: string[] | "all" | "off";
   /** Max page context length in characters (default: 50000) */
   maxPageContextLength: number;
   /** Log level: "debug" | "info" | "warn" | "error" */
@@ -33,7 +39,16 @@ const DEFAULT_CONFIG: BridgeConfig = {
   agentDir: getAgentDir(),
   maxPageContextLength: 50_000,
   logLevel: "info",
+  mcpServers: "all",
 };
+
+/** unset → "all" · `PI_CHROME_MCP=off` (or none/false/0) → "off" · `PI_CHROME_MCP=a,b` → ["a","b"] */
+export function parseMcpServers(raw: string | undefined): string[] | "all" | "off" {
+  const value = raw?.trim().toLowerCase();
+  if (!value || value === "all" || value === "*") return "all";
+  if (["off", "none", "disabled", "false", "0"].includes(value)) return "off";
+  return [...new Set(value.split(",").map((n) => n.trim()).filter(Boolean))];
+}
 
 export function loadConfig(overrides?: Partial<BridgeConfig>): BridgeConfig {
   return {
@@ -49,6 +64,7 @@ export function loadConfig(overrides?: Partial<BridgeConfig>): BridgeConfig {
     maxPageContextLength:
       parseInt(process.env.PI_CHROME_MAX_CONTEXT ?? "", 10) || DEFAULT_CONFIG.maxPageContextLength,
     logLevel: process.env.PI_CHROME_LOG_LEVEL ?? DEFAULT_CONFIG.logLevel,
+    mcpServers: parseMcpServers(process.env.PI_CHROME_MCP) ?? DEFAULT_CONFIG.mcpServers,
     ...overrides,
   };
 }
