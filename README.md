@@ -173,7 +173,9 @@ pi-chrome-extension/
     ├── entrypoints/
     │   ├── background/index.ts    # service worker (routing + WS)
     │   ├── content-script.content/ # page extraction + PDF detection + mods
-    │   └── sidepanel/index.html   # chat UI + settings (inline HTML/JS)
+    │   ├── sidepanel/              # chat UI: index.html + style.css + main.ts
+    │   └── options/                # bridge settings page (same structure)
+    ├── scripts/preview/           # open the built panel in a plain tab + screenshots
     ├── assets/icon-source.svg     # icon design source
     └── src/shared/types.ts        # shared types
 ```
@@ -192,7 +194,7 @@ pi-chrome-extension/
 
 ## Tech stack
 
-- **Extension**: TypeScript, WXT, vanilla HTML/JS (marked + KaTeX rendering)
+- **Extension**: TypeScript, WXT, vanilla HTML/JS (marked + KaTeX rendering), [Lucide](https://lucide.dev) icons, light/dark/auto theme
 - **Bridge**: Node.js 22+, pi SDK (`@earendil-works/pi-coding-agent`), ws, clawpdf (PDFium WASM)
 - **Transport**: WebSocket + JSONL protocol
 
@@ -204,6 +206,16 @@ npm run dev:bridge
 
 # Extension (rebuild, then reload at chrome://extensions)
 npm run build:extension
+
+# Type-check the whole extension (src + entrypoints)
+npm run compile -w extension
+
+# Preview the side panel UI in a normal tab without loading the extension
+# (stubs chrome.* with sample state: #chat, #streaming, #empty, #offline, #settings, #expand, #light/#dark)
+npm run preview -w extension
+python3 -m http.server 8123 --directory extension/output/chrome-mv3
+# → http://localhost:8123/preview.html#chat,dark
+# Screenshots: node extension/scripts/preview/screenshot.mjs
 ```
 
 Bridge changes auto-reload via tsx watch; extension changes need a 🔄 reload at `chrome://extensions`.
@@ -237,7 +249,6 @@ The service runs `node bridge/dist/index.js` in production mode and auto-restart
 
 > **After changing bridge code**, rebuild *and* restart the service — it does not hot-reload:
 > `npm run build:bridge && systemctl --user restart pi-bridge`. The extension and bridge share a wire protocol, so a stale bridge (e.g. tool calls that never show a result) is the first thing to check.
-
 
 ### Windows (Task Scheduler)
 

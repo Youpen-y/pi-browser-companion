@@ -173,7 +173,9 @@ pi-chrome-extension/
     ├── entrypoints/
     │   ├── background/index.ts    # Service Worker（消息路由 + WS）
     │   ├── content-script.content/ # 页面提取 + PDF 检测 + 修改执行
-    │   └── sidepanel/index.html   # 聊天 UI + 设置（HTML+JS 内联）
+    │   ├── sidepanel/              # 聊天 UI：index.html + style.css + main.ts
+    │   └── options/                # Bridge 设置页（结构同上）
+    ├── scripts/preview/           # 在普通标签页预览面板 + 截图
     ├── assets/icon-source.svg     # 图标设计源
     └── src/shared/types.ts        # 共享类型
 ```
@@ -192,7 +194,7 @@ pi-chrome-extension/
 
 ## 技术栈
 
-- **Extension**：TypeScript、WXT、原生 HTML/JS（marked + KaTeX 渲染）
+- **Extension**：TypeScript、WXT、原生 HTML/JS（marked + KaTeX 渲染）、[Lucide](https://lucide.dev) 图标、浅色/深色/跟随系统主题
 - **Bridge**：Node.js 22+、pi SDK（`@earendil-works/pi-coding-agent`）、ws、clawpdf（PDFium WASM）
 - **通信**：WebSocket + JSONL 协议
 
@@ -204,6 +206,16 @@ npm run dev:bridge
 
 # 扩展（构建后到 chrome://extensions 重新加载）
 npm run build:extension
+
+# 对整个扩展做类型检查（src + entrypoints）
+npm run compile -w extension
+
+# 不加载扩展、在普通标签页里预览侧边栏 UI
+#（用示例状态 stub 掉 chrome.*：#chat、#streaming、#empty、#offline、#settings、#expand、#light/#dark）
+npm run preview -w extension
+python3 -m http.server 8123 --directory extension/output/chrome-mv3
+# → http://localhost:8123/preview.html#chat,dark
+# 截图：node extension/scripts/preview/screenshot.mjs
 ```
 
 Bridge 改动由 tsx watch 自动重载；扩展改动需在 `chrome://extensions` 点 🔄 重新加载。
@@ -237,7 +249,6 @@ systemctl --user disable pi-bridge
 
 > **改动 bridge 代码后**需要重新构建**并重启服务**（它不会热重载）：
 > `npm run build:bridge && systemctl --user restart pi-bridge`。扩展和 bridge 共用一套线协议，遇到异常（例如工具调用一直没有结果）首先排查 bridge 是否还是旧版本。
-
 
 ### Windows（任务计划程序）
 
