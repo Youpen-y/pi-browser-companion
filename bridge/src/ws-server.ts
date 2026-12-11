@@ -14,9 +14,27 @@ import type {
   BridgeToExtension,
   ToolCallRequest,
   ToolResultContentBlock,
+  ToolResultSummary,
   PageContext,
 } from "./types.js";
 import { v4 as uuid } from "uuid";
+
+/** Max chars of tool result text forwarded to the extension UI (keeps payloads and persisted history small). */
+const TOOL_RESULT_UI_MAX_CHARS = 4000;
+
+/** Collapse an AgentToolResult into a UI-safe summary: text only, truncated, images counted. */
+function summarizeToolResult(result: unknown): ToolResultSummary {
+  const content = (result as { content?: unknown } | undefined)?.content;
+  const blocks = Array.isArray(content) ? (content as { type?: string; text?: string }[]) : [];
+  const text = blocks
+    .filter((b) => b?.type === "text" && typeof b.text === "string")
+    .map((b) => b.text as string)
+    .join("\n");
+  return {
+    text: text.length > TOOL_RESULT_UI_MAX_CHARS ? text.slice(0, TOOL_RESULT_UI_MAX_CHARS) + "\n…" : text,
+    imageCount: blocks.filter((b) => b?.type === "image").length,
+  };
+}
 
 export class BridgeServer {
   private config: BridgeConfig;
@@ -134,8 +152,8 @@ export class BridgeServer {
     }
     this.connections.clear();
 
-    // Dispose agent
-    try { this.agent?.dispose(); } catch {}
+    // Dispose agent (awaits session_shutdown so MCP server processes are closed)
+    try { await this.agent?.dispose(); } catch {}
 
     // Close server
     return new Promise((resolve) => {
@@ -392,17 +410,18 @@ export class BridgeServer {
   }
 
   private async handleNewSession(): Promise<void> {
-    console.log("[bridge] New session — disposing old agent and creating fresh one");
+    console.log("[bridge] New session");
     try {
-      // Dispose old agent
-      this.agent?.dispose();
+      // Replaces the session through the SDK runtime: the old session is shut down properly
+      // (session_shutdown closes its MCP connections) and the new one started (session_start
+      // reconnects them). Model and thinking level carry over.
+      await this.agent?.newSession();
+      this.broadcast({ type: "new_session_ok" });
+      console.log("[bridge] New session ready");
     } catch (err) {
-      console.error("[bridge] dispose error:", err);
+      console.error("[bridge] new session failed:", err);
+      this.broadcast({ type: "error", code: "NEW_SESSION_FAILED", message: (err as Error).message });
     }
-    // Create a fresh agent (new AgentSession = no history)
-    this.agent = await this.createPiAgent();
-    this.broadcast({ type: "new_session_ok" });
-    console.log("[bridge] New session ready");
   }
 
   private handleToolResult(
@@ -502,10 +521,12 @@ export class BridgeServer {
         };
       case "tool_execution_end":
         return {
-          type: "tool_execution_update",
+          type: "tool_execution_end",
           toolCallId: event.toolCallId,
           toolName: event.toolName,
-          partialResult: event.result,
+          isError: !!event.isError,
+          durationMs: event.durationMs,
+          result: summarizeToolResult(event.result),
         };
       case "queue_update":
         return {

@@ -8,7 +8,7 @@
 import { defineBackground } from "wxt/utils/define-background";
 // Typed alias for the extension API (on Chrome this *is* the global `chrome`).
 import { browser as chrome, type Browser } from "wxt/browser";
-import type { BridgeToExtension, PageContext, AppState, ChatMessage, PageModsStatus } from "../../src/shared/types";
+import type { BridgeToExtension, PageContext, AppState, ChatMessage, PageModsStatus, ToolResultSummary } from "../../src/shared/types";
 import { storage } from "wxt/utils/storage";
 
 export default defineBackground({
@@ -307,9 +307,9 @@ export default defineBackground({
 
         case "agent_end":
           patch({ isProcessing: false });
-          // If the streaming message has no content, show a network/server error
+          // If the streaming assistant message has no content, show a network/server error
           const msgs = [...state.messages];
-          const lastStreaming = msgs.find((m) => m.isStreaming);
+          const lastStreaming = msgs.find((m) => m.isStreaming && m.role === "assistant");
           if (lastStreaming && !lastStreaming.content.trim()) {
             const idx = msgs.indexOf(lastStreaming);
             msgs.splice(idx, 1);
@@ -317,13 +317,16 @@ export default defineBackground({
             msgs.push({
               id: crypto.randomUUID(),
               role: "system",
-              content: "⚠️ The AI model didn't return a response — check network connection or API key.",
+              content: "The model didn't return a response — check the network connection or API key.",
               timestamp: Date.now(),
+              tone: "error",
             });
             patch({ messages: msgs });
           } else {
             finalizeStreaming();
           }
+          // Anything still marked running can no longer receive an end event.
+          finalizeStaleTools();
           break;
 
         case "message_delta":
@@ -336,15 +339,43 @@ export default defineBackground({
 
         case "message_update": {
           const e = msg.assistantMessageEvent;
-          if (e.type === "done" || e.type === "error") finalizeStreaming();
+          switch (e.type) {
+            case "thinking_start":
+              // One reasoning block per turn; `thinking_delta` would also create it lazily.
+              if (!state.messages.some((m) => m.isStreaming && m.role === "reasoning")) appendStreamDelta("reasoning", "");
+              break;
+            case "thinking_delta":
+              appendStreamDelta("reasoning", e.delta);
+              break;
+            case "thinking_end":
+              // The SDK's full text is authoritative if a delta was ever missed.
+              endThinking(e.thinking);
+              break;
+            case "done":
+            case "error":
+              finalizeStreaming();
+              finalizeStaleTools();
+              break;
+          }
           break;
         }
 
         case "tool_execution_start":
-          // Unified 🔧 indicator for ALL tools — including bridge-side ones
+          // Unified indicator for ALL tools — including bridge-side ones
           // (safe_read / list_dir) that execute in the bridge and never trigger
           // a tool_call/forward. SDK emits this before every tool executes.
-          pushToolMessage({ id: crypto.randomUUID(), role: "tool", content: `🔧 ${msg.toolName}…`, timestamp: Date.now() });
+          pushToolMessage({
+            id: crypto.randomUUID(),
+            role: "tool",
+            content: msg.toolName,
+            timestamp: Date.now(),
+            toolCallId: msg.toolCallId,
+            tool: { name: msg.toolName, args: msg.args, status: "running", startedAt: Date.now() },
+          });
+          break;
+
+        case "tool_execution_end":
+          completeToolCall(msg.toolCallId, msg.isError, msg.result, msg.durationMs);
           break;
 
         case "tool_call":
@@ -356,15 +387,15 @@ export default defineBackground({
 
         case "error":
           // Show error even if there's no streaming message
-          if (state.messages.some((m) => m.isStreaming)) {
-            appendDelta(`\n\n**⚠️ Error:** ${msg.message}`);
+          if (state.messages.some((m) => m.isStreaming && m.role === "assistant")) {
+            appendDelta(`\n\n**Error:** ${msg.message}`);
           } else {
             pushMessage({
               id: crypto.randomUUID(),
-              role: "assistant",
-              content: `⚠️ **Error:** ${msg.message}`,
+              role: "system",
+              content: msg.message,
               timestamp: Date.now(),
-              isStreaming: false,
+              tone: "error",
             });
           }
           patch({ isProcessing: false });
@@ -392,15 +423,57 @@ export default defineBackground({
       patch({ messages: msgs });
     }
 
-    /** Tracks which message id we are currently streaming deltas for. */
+    /** Mark the tool message for `toolCallId` as finished with its result summary. */
+    function completeToolCall(toolCallId: string, isError: boolean, result: ToolResultSummary, durationMs?: number) {
+      const msgs = [...state.messages];
+      const idx = msgs.findLastIndex((m) => m.role === "tool" && m.toolCallId === toolCallId);
+      if (idx < 0) return;
+      const m = msgs[idx];
+      if (!m.tool || m.tool.status !== "running") return;
+      msgs[idx] = {
+        ...m,
+        tool: {
+          ...m.tool,
+          status: isError ? "error" : "done",
+          result: result.text,
+          imageCount: result.imageCount,
+          durationMs: durationMs ?? Date.now() - m.tool.startedAt,
+        },
+      };
+      patch({ messages: msgs });
+    }
+
+    /** Close out tool rows that never received an end event (e.g. the SW restarted mid-call). */
+    function finalizeStaleTools() {
+      if (!state.messages.some((m) => m.tool?.status === "running")) return;
+      patch({
+        messages: state.messages.map((m) =>
+          m.tool?.status === "running"
+            ? {
+                ...m,
+                tool: {
+                  ...m.tool,
+                  status: "done",
+                  durationMs: m.tool.durationMs ?? Date.now() - m.tool.startedAt,
+                  result: "No result was received for this call. If this keeps happening, rebuild and restart the bridge — it may be running an older version.",
+                },
+              }
+            : m,
+        ),
+      });
+    }
+
+    /** Tracks which message id we are currently streaming deltas for (answer text or thinking). */
     let lastDeltaMessageId: string | null = null;
 
-    function appendDelta(delta: string) {
+    /** Append a delta to the streaming message of `role`, creating it lazily at the end of the list. */
+    function appendStreamDelta(role: "assistant" | "reasoning", delta: string) {
       const msgs = [...state.messages];
-      // Find the last streaming assistant message (tool messages may have been pushed after it)
-      let last = msgs.findLast((m) => m.isStreaming);
+      let last = msgs.findLast((m) => m.isStreaming && m.role === role);
       if (!last) {
-        last = { id: crypto.randomUUID(), role: "assistant", content: "", timestamp: Date.now(), isStreaming: true };
+        last = role === "reasoning"
+          ? { id: crypto.randomUUID(), role: "reasoning", content: "", timestamp: Date.now(), isStreaming: true, thinking: { startedAt: Date.now() } }
+          : { id: crypto.randomUUID(), role: "assistant", content: "", timestamp: Date.now(), isStreaming: true };
         msgs.push(last);
       }
       last.content += delta;
@@ -417,14 +490,42 @@ export default defineBackground({
       }
     }
 
-    function finalizeStreaming() {
+    function appendDelta(delta: string) {
+      appendStreamDelta("assistant", delta);
+    }
+
+    /** Close the streaming reasoning block and record how long the model thought. */
+    function endThinking(fullText?: string) {
       const msgs = [...state.messages];
-      const last = msgs.findLast((m) => m.isStreaming);
-      if (last) {
-        last.isStreaming = false;
-        lastDeltaMessageId = null; // next appendDelta will start a fresh bubble
-        patch({ messages: msgs });
-      }
+      const idx = msgs.findLastIndex((m) => m.isStreaming && m.role === "reasoning");
+      if (idx < 0) return;
+      const m = msgs[idx];
+      const startedAt = m.thinking?.startedAt ?? m.timestamp;
+      msgs[idx] = {
+        ...m,
+        isStreaming: false,
+        content: fullText?.trim() ? fullText : m.content,
+        thinking: { startedAt, durationMs: Date.now() - startedAt },
+      };
+      if (lastDeltaMessageId === m.id) lastDeltaMessageId = null;
+      patch({ messages: msgs });
+    }
+
+    /** Close every streaming block (answer text and thinking). */
+    function finalizeStreaming() {
+      if (!state.messages.some((m) => m.isStreaming)) return;
+      const now = Date.now();
+      patch({
+        messages: state.messages.map((m) => {
+          if (!m.isStreaming) return m;
+          const done: ChatMessage = { ...m, isStreaming: false };
+          if (done.role === "reasoning" && done.thinking && done.thinking.durationMs === undefined) {
+            done.thinking = { ...done.thinking, durationMs: now - done.thinking.startedAt };
+          }
+          return done;
+        }),
+      });
+      lastDeltaMessageId = null; // the next delta starts a fresh bubble
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -685,7 +786,7 @@ export default defineBackground({
         case "summarize":
           getPageContext().then(async (ctx) => {
             if (!ctx) {
-              pushMessage({ id: crypto.randomUUID(), role: "system", content: "⚠️ 无法获取页面内容，请确保页面已完全加载。", timestamp: Date.now() });
+              pushMessage({ id: crypto.randomUUID(), role: "system", content: "Couldn't read this page — make sure it has finished loading.", timestamp: Date.now(), tone: "error" });
               return;
             }
             const prompt = summarizePromptFor(await getLanguage());

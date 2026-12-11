@@ -9,6 +9,7 @@
 https://github.com/user-attachments/assets/5f98813f-d0d6-484a-ac95-dae7d73055e0
 
 - **📄 总结与对话** — 提取网页正文生成摘要，围绕内容深入交流
+- **🧠 思考过程** — 模型的 reasoning 实时流入可折叠区块（思考时展开，结束后收起为"Thought for 8s"）；每次工具调用都可展开查看输入、结果与耗时
 - **🎨 修改页面** — 让 pi 调整样式、布局、视觉表现（CSS 持久化，刷新自动恢复）
 - **📑 PDF 支持** — 自动提取 PDF 文本，扫描版 PDF 渲染页面图片给视觉模型
 - **📁 本地文件** — 受控的 `safe_read` / `list_dir`，硬过滤敏感路径（`~/.ssh`、`auth.json`、`.env` 等）

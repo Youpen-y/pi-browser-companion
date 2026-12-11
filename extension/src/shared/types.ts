@@ -30,6 +30,8 @@ export type BridgeToExtension =
   | { type: "message_update"; assistantMessageEvent: AssistantMessageEvent }
   | { type: "tool_call"; toolCallId: string; toolName: string; args: Record<string, unknown> }
   | { type: "tool_execution_start"; toolCallId: string; toolName: string; args: Record<string, unknown> }
+  /** A tool finished. `result` is a UI-safe summary (text truncated, images counted). */
+  | { type: "tool_execution_end"; toolCallId: string; toolName: string; isError: boolean; durationMs?: number; result: ToolResultSummary }
   | { type: "models"; models: ModelInfo[]; current: { provider: string; modelId: string } | null }
   | { type: "error"; code: string; message: string };
 
@@ -42,27 +44,67 @@ export interface ModelInfo {
 
 export type AssistantMessageEvent =
   | { type: "start" }
-  | { type: "text_delta"; contentIndex: number; delta: string }
+  | { type: "text_start"; contentIndex: number; partial: unknown }
+  | { type: "text_delta"; contentIndex: number; delta: string; partial: { text: string } }
   | { type: "text_end"; contentIndex: number; content: string }
+  | { type: "thinking_start"; contentIndex: number }
   | { type: "thinking_delta"; contentIndex: number; delta: string }
+  | { type: "thinking_end"; contentIndex: number; thinking: string }
   | { type: "toolcall_start"; contentIndex: number; toolCall: { id: string; name: string } }
+  | { type: "toolcall_delta"; contentIndex: number; delta: string }
   | { type: "toolcall_end"; contentIndex: number; toolCall: { id: string; name: string; arguments: string } }
-  | { type: "done"; reason: "stop" | "length" | "toolUse" }
-  | { type: "error"; reason: string };
+  | { type: "done"; reason: "stop" | "length" | "toolUse" | "end_turn" }
+  | { type: "error"; reason: "aborted" | "error" };
 
 export interface ToolResultContent {
   type: "text";
   text: string;
 }
 
+/** UI-facing summary of a finished tool call (built by the bridge). */
+export interface ToolResultSummary {
+  /** Joined text blocks, truncated to a display-friendly length. */
+  text: string;
+  /** Number of image blocks in the full result (not forwarded to the UI). */
+  imageCount: number;
+}
+
 // ─── Chat State ─────────────────────────────────────────────────────────
+
+/** Lifecycle of a single tool call, for the activity rows in the panel. */
+export interface ToolCallInfo {
+  name: string;
+  args?: Record<string, unknown>;
+  status: "running" | "done" | "error";
+  /** UI-safe result text (empty until finished). */
+  result?: string;
+  imageCount?: number;
+  startedAt: number;
+  durationMs?: number;
+}
+
+/** Timing for a model reasoning ("thinking") block. */
+export interface ThinkingInfo {
+  startedAt: number;
+  /** Set when the block finished; absent while streaming. */
+  durationMs?: number;
+}
 
 export interface ChatMessage {
   id: string;
-  role: "user" | "assistant" | "system" | "tool";
+  /** `reasoning` = the model's visible thinking (collapsible in the UI). */
+  role: "user" | "assistant" | "system" | "tool" | "reasoning";
   content: string;
   timestamp: number;
   isStreaming?: boolean;
+  /** Links a tool message back to the SDK tool call it describes. */
+  toolCallId?: string;
+  /** Structured info for `role: "tool"` messages. */
+  tool?: ToolCallInfo;
+  /** Timing for `role: "reasoning"` messages. */
+  thinking?: ThinkingInfo;
+  /** Visual tone for `role: "system"` messages. */
+  tone?: "info" | "warning" | "error";
 }
 
 export interface AppState {

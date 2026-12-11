@@ -43,7 +43,8 @@ export type BridgeToExtension =
   | { type: "message_update"; assistantMessageEvent: AssistantMessageEvent }
   | { type: "message_delta"; delta: string } // Convenience: text_delta shorthand
   | { type: "tool_execution_start"; toolCallId: string; toolName: string; args: Record<string, unknown> }
-  | { type: "tool_execution_update"; toolCallId: string; toolName: string; partialResult: unknown }
+  /** A tool finished. `result` is a UI-safe summary: text is truncated and images are only counted. */
+  | { type: "tool_execution_end"; toolCallId: string; toolName: string; isError: boolean; durationMs?: number; result: ToolResultSummary }
   | { type: "tool_call"; toolCallId: string; toolName: string; args: Record<string, unknown> }
   | { type: "queue_update"; steering: string[]; followUp: string[] }
   | { type: "compaction_start"; reason: string }
@@ -58,6 +59,14 @@ export interface ModelInfo {
   provider: string;
   modelId: string;
   name: string;
+}
+
+/** UI-facing summary of a finished tool call. */
+export interface ToolResultSummary {
+  /** Joined text blocks, truncated to a display-friendly length. */
+  text: string;
+  /** Number of image blocks in the full result (their data is never forwarded). */
+  imageCount: number;
 }
 
 // ─── Page Context ───────────────────────────────────────────────────────────

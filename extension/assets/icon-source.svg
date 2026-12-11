@@ -1,12 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!--
+    pi Browser Companion app icon.
+    The π glyph is Lucide's `pi` icon path (ISC) — the same mark used in the
+    side-panel header — so brand and UI stay consistent.
+    Regenerate PNGs:  cd extension && for s in 16 48 128; do rsvg-convert -w $s -h $s assets/icon-source.svg -o public/icons/icon-$s.png; done
+  -->
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#6366f1"/>
-      <stop offset="100%" stop-color="#4f46e5"/>
+      <stop offset="0" stop-color="#c97d62"/>
+      <stop offset="0.5" stop-color="#a95a40"/>
+      <stop offset="1" stop-color="#8a4a36"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
     </linearGradient>
   </defs>
-  <rect width="128" height="128" rx="24" fill="url(#bg)"/>
-  <text x="64" y="80" font-family="Georgia, serif" font-size="64" font-weight="bold" fill="white" text-anchor="middle">π</text>
-  <circle cx="96" cy="28" r="16" fill="#22c55e" opacity="0.3"/>
-  <circle cx="96" cy="28" r="8" fill="#22c55e"/>
+  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
+  <rect width="128" height="128" rx="28" fill="url(#sheen)"/>
+  <g transform="translate(22 22) scale(3.5)" fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="9" x2="9" y1="4" y2="20"/>
+    <path d="M4 7c0-1.7 1.3-3 3-3h13"/>
+    <path d="M18 20c-1.7 0-3-1.3-3-3V4"/>
+  </g>
 </svg>

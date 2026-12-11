@@ -1,1055 +1,142 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en" data-theme="auto">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>pi - Side Panel</title>
-  <style>
-    :root {
-      --font-scale: 1;
-      --bg: #1a1b1e;
-      --bg-secondary: #25262b;
-      --bg-tertiary: #2c2e33;
-      --fg: #e4e5e7;
-      --fg-secondary: #909296;
-      --accent: #d4d4d8;
-      --accent-hover: #f4f4f5;
-      --border: #373a40;
-      --user-msg-bg: #3b3d44;
-      --user-msg-fg: #e4e5e7;
-      --assistant-msg-bg: #25262b;
-      --radius: 8px;
-      --shadow: 0 1px 2px rgba(0,0,0,0.3);
-      font-variant-numeric: tabular-nums;
-    }
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    body {
-      font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
-      background: var(--bg);
-      color: var(--fg);
-      font-size: 13px;
-      line-height: 1.6;
-      height: 100vh;
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-      letter-spacing: -0.01em;
-    }
-
-    /* ─── Header ──────────────────────────────────────────────── */
-    .header {
-      display: flex; align-items: center; gap: 8px;
-      padding: 10px 14px;
-      border-bottom: 1px solid var(--border);
-      background: var(--bg-tertiary);
-      flex-shrink: 0;
-    }
-    .logo {
-      font-size: 15px; font-weight: 500;
-      color: var(--fg-secondary);
-      flex-shrink: 0;
-    }
-    .header-title { font-weight: 500; font-size: 13px; flex: 1; color: var(--fg-secondary); text-transform: uppercase; letter-spacing: 0.05em; }
-    .header-actions { display: flex; gap: 2px; }
-    .icon-btn {
-      width: 28px; height: 28px; border: 1px solid transparent;
-      background: transparent;
-      border-radius: 4px; cursor: pointer; font-size: 13px;
-      display: flex; align-items: center; justify-content: center;
-      transition: all 0.1s; color: var(--fg-secondary);
-    }
-    .icon-btn:hover { background: var(--bg-secondary); border-color: var(--border); color: var(--fg); }
-    .icon-btn.active { background: var(--fg-secondary); color: var(--bg); border-color: var(--fg-secondary); }
-    .icon-btn:disabled { opacity: 0.35; cursor: default; }
-
-    /* ─── Page Context Bar ────────────────────────────────────── */
-    .page-context {
-      display: flex; align-items: center; gap: 6px;
-      padding: 6px 14px;
-      background: var(--bg-secondary);
-      border-bottom: 1px solid var(--border);
-      font-size: 11px; color: var(--fg-secondary);
-      flex-shrink: 0;
-      white-space: nowrap; overflow: hidden;
-    }
-    .page-context .url { overflow: hidden; text-overflow: ellipsis; }
-
-    /* ─── Messages ────────────────────────────────────────────── */
-    .messages {
-      flex: 1; overflow-y: auto; padding: 12px;
-      display: flex; flex-direction: column; gap: 8px;
-    }
-    .messages:empty::after {
-      content: "Ask me about this page";
-      display: block; text-align: center; color: var(--fg-secondary);
-      padding: 40px 20px; font-size: calc(12px * var(--font-scale));
-    }
-
-    .msg {
-      max-width: 90%; padding: 8px 12px;
-      border-radius: var(--radius);
-      word-wrap: break-word;
-      overflow-wrap: anywhere;     /* force-break long URLs/tokens/paths */
-      min-width: 0;               /* allow shrinking inside flex column (prevents overflow) */
-      font-size: calc(13px * var(--font-scale));
-      line-height: 1.6;
-      animation: fadeIn 0.15s;
-    }
-    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
-
-    .msg.user {
-      align-self: flex-end;
-      background: var(--user-msg-bg);
-      color: var(--user-msg-fg);
-    }
-    .msg.assistant {
-      align-self: flex-start;
-      background: var(--assistant-msg-bg);
-      border: 1px solid var(--border);
-    }
-    .msg.assistant.streaming {
-      border-color: var(--fg-secondary);
-    }
-    .msg.system {
-      align-self: center;
-      background: transparent;
-      color: var(--fg-secondary);
-      font-size: calc(12px * var(--font-scale)); text-align: center;
-      max-width: 100%;
-    }
-    .msg.tool {
-      align-self: center;
-      color: var(--fg-secondary);
-      font-size: calc(11px * var(--font-scale));
-      font-style: italic;
-      max-width: 100%;
-    }
-
-    .msg code {
-      background: var(--bg-tertiary); padding: 1px 5px; border-radius: 3px;
-      font-size: calc(12px * var(--font-scale)); font-family: inherit;
-    }
-    .msg pre {
-      background: #111; color: #ccc;
-      padding: 10px; border-radius: 6px;
-      overflow-x: auto; font-size: calc(12px * var(--font-scale)); margin: 6px 0;
-      border: 1px solid var(--border);
-      max-width: 100%; box-sizing: border-box;
-    }
-    .msg pre code { background: transparent; padding: 0; color: inherit; }
-    .msg strong { font-weight: 600; }
-    .msg ul, .msg ol { list-style-position: outside; padding-inline-start: 1.5em; margin: 4px 0; }
-
-    .typing-indicator {
-      align-self: flex-start;
-      display: flex; gap: 3px;
-      padding: 8px 12px;
-      background: var(--assistant-msg-bg);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-    }
-    .typing-indicator span {
-      width: 6px; height: 6px; background: var(--fg-secondary);
-      border-radius: 50%; animation: bounce 1.4s infinite;
-    }
-    .typing-indicator span:nth-child(2) { animation-delay: 0.2s; }
-    .typing-indicator span:nth-child(3) { animation-delay: 0.4s; }
-    @keyframes bounce { 0%,80%,100% { transform: scale(0.6); } 40% { transform: scale(1); } }
-
-    /* ─── Input Area ──────────────────────────────────────────── */
-    .input-area {
-      padding: 10px 14px;
-      border-top: 1px solid var(--border);
-      background: var(--bg-tertiary);
-      flex-shrink: 0;
-    }
-    .input-row {
-      display: flex; gap: 6px; align-items: center;
-    }
-    .input-wrapper {
-      flex: 1; position: relative;
-    }
-    textarea {
-      width: 100%; padding: 8px 10px; border: 1px solid var(--border);
-      border-radius: 6px; font-size: 13px; font-family: inherit;
-      resize: none; outline: none; background: var(--bg);
-      color: var(--fg); line-height: 1.5; min-height: 34px; max-height: 120px;
-      transition: border-color 0.1s;
-    }
-    textarea:focus { border-color: var(--fg-secondary); }
-    textarea::placeholder { color: var(--fg-secondary); }
-
-    .send-btn {
-      width: 34px; height: 34px; border: 1px solid var(--border);
-      border-radius: 6px;
-      background: var(--bg); color: var(--fg-secondary); font-size: 16px;
-      cursor: pointer; display: flex; align-items: center; justify-content: center;
-      transition: all 0.1s; flex-shrink: 0;
-    }
-    .send-btn:hover { background: var(--bg-secondary); color: var(--fg); }
-    .send-btn:disabled { opacity: 0.35; cursor: default; }
-
-    .input-hint {
-      font-size: 10px; color: var(--fg-secondary); margin-top: 4px;
-      opacity: 0.6;
-    }
-
-    /* ─── Connection Banner ───────────────────────────────────── */
-    .conn-banner {
-      padding: 4px 14px; font-size: 11px;
-      flex-shrink: 0; cursor: pointer;
-      transition: background 0.1s;
-      font-family: inherit;
-    }
-    .conn-banner.disconnected { background: #2b1d1d; color: #f87171; }
-    .conn-banner.connected { background: #1a2b1d; color: #6ee7b7; }
-    .conn-banner.processing { background: #1d2b1d; color: #a3e635; }
-
-    /* ─── Full Markdown styles (applied after streaming finishes) ── */
-    .msg h1, .msg h2, .msg h3, .msg h4 { margin: 8px 0 4px; font-weight: 600; }
-    .msg h1 { font-size: calc(15px * var(--font-scale)); }
-    .msg h2 { font-size: calc(14px * var(--font-scale)); }
-    .msg h3, .msg h4 { font-size: calc(13px * var(--font-scale)); }
-    .msg p { margin: 4px 0; }
-    .msg ul, .msg ol { list-style-position: outside; padding-inline-start: 1.5em; margin: 4px 0; }
-    .msg li { margin: 2px 0; }
-    .msg blockquote {
-      border-left: 3px solid var(--border);
-      padding-left: 10px;
-      margin: 6px 0;
-      color: var(--fg-secondary);
-    }
-    .msg table { border-collapse: collapse; margin: 6px 0; font-size: calc(12px * var(--font-scale)); width: 100%; }
-    .msg th, .msg td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; }
-    .msg th { background: var(--bg-tertiary); font-weight: 600; }
-    .msg a { color: var(--accent); text-decoration: underline; }
-    .msg hr { border: none; border-top: 1px solid var(--border); margin: 8px 0; }
-
-    /* ─── Settings Overlay ─────────────────────────────────────── */
-    .settings-overlay {
-      position: absolute; inset: 0;
-      background: rgba(0, 0, 0, 0.6);
-      display: none;
-      z-index: 100;
-      align-items: stretch;
-    }
-    .settings-overlay.open { display: flex; }
-    .settings-content {
-      flex: 1;
-      background: var(--bg);
-      display: flex; flex-direction: column;
-      margin: auto;
-      max-width: 360px; width: 100%;
-      /* Constrain height so .settings-body actually scrolls: without this,
-         margin:auto lets the panel grow past the overlay and the header /
-         action buttons get clipped off-screen (unreachable). */
-      max-height: calc(100% - 32px);
-      border: 1px solid var(--border);
-    }
-    .settings-header {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 10px 14px;
-      border-bottom: 1px solid var(--border);
-      background: var(--bg-secondary);
-    }
-    .settings-title { font-weight: 600; font-size: 13px; }
-    .settings-body { flex: 1; overflow-y: auto; padding: 14px; }
-    .settings-field { margin-bottom: 14px; }
-    .settings-field label { display: block; font-weight: 500; margin-bottom: 4px; font-size: 12px; }
-    .settings-desc { font-size: 11px; color: var(--fg-secondary); margin-bottom: 6px; }
-    .settings-field input, .settings-field select {
-      width: 100%; box-sizing: border-box;
-      padding: 8px 10px; border: 1px solid var(--border);
-      border-radius: 4px; background: var(--bg-secondary);
-      color: var(--fg); font-size: 12px; font-family: inherit;
-      outline: none; transition: border-color 0.1s;
-    }
-    .settings-field input:focus, .settings-field select:focus { border-color: var(--fg-secondary); }
-    /* Custom model dropdown (native <select> popups are unreliable in side panels) */
-    .model-select { position: relative; }
-    .model-select-btn {
-      width: 100%; box-sizing: border-box; display: flex; align-items: center;
-      justify-content: space-between; gap: 8px;
-      padding: 8px 10px; border: 1px solid var(--border); border-radius: 4px;
-      background: var(--bg-secondary); color: var(--fg); font-size: 12px; font-family: inherit;
-      outline: none; transition: border-color 0.1s; cursor: pointer;
-    }
-    .model-select-btn:focus { border-color: var(--fg-secondary); }
-    .model-select-btn:disabled { opacity: 0.5; cursor: default; }
-    .model-select-caret { color: var(--fg-secondary); font-size: 10px; flex-shrink: 0; }
-    .model-select-menu {
-      display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 10;
-      max-height: 180px; overflow-y: auto;
-      background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 4px;
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
-    }
-    .model-select-menu.open { display: block; }
-    .model-select-opt {
-      display: block; width: 100%; text-align: left; padding: 6px 10px;
-      background: transparent; border: none; color: var(--fg); font-size: 12px; font-family: inherit;
-      cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-    }
-    .model-select-opt:hover { background: var(--bg-tertiary); }
-    .model-select-opt.current { font-weight: 600; }
-    .model-select-opt.current::after { content: " ✓"; }
-    .settings-actions { display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border); }
-    .settings-btn {
-      flex: 1; padding: 8px 12px;
-      border: 1px solid var(--border); border-radius: 4px;
-      background: var(--bg-secondary); color: var(--fg);
-      font-size: 12px; font-family: inherit; cursor: pointer;
-      transition: all 0.1s;
-    }
-    .settings-btn:hover { background: var(--bg-tertiary); }
-    .settings-btn.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
-    .settings-btn.primary:hover { opacity: 0.85; }
-    .settings-status {
-      padding: 0 14px 12px; font-size: 11px; min-height: 16px;
-      color: var(--fg-secondary);
-    }
-    .settings-status.ok { color: #6ee7b7; }
-    .settings-status.err { color: #f87171; }
-
-    /* ─── Font Scale Control ──────────────────────────────────── */
-    .scale-row {
-      display: flex; align-items: center; gap: 8px;
-    }
-    .scale-btn {
-      width: 34px; height: 30px;
-      border: 1px solid var(--border); border-radius: 4px;
-      background: var(--bg-secondary); color: var(--fg);
-      font-size: 13px; font-family: inherit;
-      cursor: pointer; transition: all 0.1s;
-      display: flex; align-items: center; justify-content: center;
-      font-weight: 700;
-    }
-    .scale-btn:hover:not(:disabled) { background: var(--bg-tertiary); }
-    .scale-btn:disabled { opacity: 0.35; cursor: default; }
-    .scale-pct {
-      flex: 1; text-align: center;
-      font-size: 13px;
-      font-weight: 600; font-family: inherit;
-      cursor: pointer; color: var(--fg);
-      padding: 4px 0;
-      border-radius: 4px;
-    }
-    .scale-pct:hover { background: var(--bg-secondary); }
-
-    /* ─── Page Mods Preview (inside settings) ─────────────────── */
-    .page-mods-preview {
-      background: var(--bg); color: var(--fg-secondary);
-      border: 1px solid var(--border); border-radius: 4px;
-      padding: 8px; margin: 6px 0;
-      font-size: 11px; font-family: inherit;
-      max-height: 120px; overflow: auto;
-      white-space: pre-wrap; word-break: break-all;
-      display: none;            /* shown only when CSS exists */
-    }
-    .page-mods-preview.has-content { display: block; }
-    .page-mods-actions { display: flex; gap: 8px; }
-    .page-mods-actions .settings-btn { flex: 1; }
-    .page-mods-revert.confirm {
-      background: #4a1d1d; color: #f87171; border-color: #f87171;
-    }
-  </style>
+  <title>pi</title>
+  <script type="module" src="./main.ts"></script>
 </head>
 <body>
-  <!-- Header -->
-  <div class="header">
-    <div class="logo">π</div>
-    <div class="header-title">pi Companion</div>
+  <!-- Header: brand + live status, current page, actions -->
+  <header class="header">
+    <div class="brand" id="brand" title="pi Browser Companion">
+      <span class="brand-mark" id="brandMark"></span>
+      <span class="status-dot" id="statusDot"></span>
+    </div>
+    <div class="page" id="pageChip">
+      <span class="page-icon" data-icon="globe"></span>
+      <span class="page-title" id="pageTitle">No page</span>
+    </div>
     <div class="header-actions">
-      <button class="icon-btn" id="btnStop" title="Stop generation" style="display:none">⏹</button>
-      <button class="icon-btn" id="btnSummarize" title="Summarize this page">📄</button>
-      <button class="icon-btn" id="btnDarkMode" title="Toggle dark mode">🌙</button>
-      <button class="icon-btn" id="btnPageMods" title="Toggle page styles" disabled>🎨</button>
-      <button class="icon-btn" id="btnClear" title="Clear chat">🗑️</button>
-      <button class="icon-btn" id="btnSettings" title="Settings">⚙️</button>
+      <button class="icon-btn" id="btnSummarize" title="Summarize this page" data-icon="file-text"></button>
+      <button class="icon-btn" id="btnPageDark" title="Toggle dark mode on this page" data-icon="moon"></button>
+      <button class="icon-btn" id="btnPageMods" title="Page styles" disabled data-icon="paintbrush"></button>
+      <button class="icon-btn" id="btnNewChat" title="New chat" data-icon="square-pen"></button>
+      <button class="icon-btn" id="btnSettings" title="Settings" data-icon="settings"></button>
     </div>
-  </div>
+  </header>
 
-  <!-- Connection Banner -->
-  <div class="conn-banner disconnected" id="connBanner">
-    🔌 Connecting to bridge service…
-  </div>
+  <!-- Slim banner: only shown when something needs attention -->
+  <div class="notice" id="notice" hidden></div>
 
-  <!-- Page Context -->
-  <div class="page-context" id="pageContext">
-    <span>📍</span>
-    <span class="url" id="pageUrl">No page loaded</span>
-  </div>
-
-  <!-- Messages -->
-  <div class="messages" id="messages"></div>
-
-  <!-- Input -->
-  <div class="input-area">
-    <div class="input-row">
-      <div class="input-wrapper">
-        <textarea id="chatInput" placeholder="Ask about this page…" rows="1"></textarea>
+  <!-- Conversation -->
+  <main class="messages" id="messages">
+    <div class="empty" id="emptyState" hidden>
+      <div class="glyph" data-icon="pi" data-icon-size="24"></div>
+      <h1>Ask about this page</h1>
+      <p id="emptyPage">Summarize, explain, or change what you're reading.</p>
+      <div class="chips">
+        <button class="chip" data-prompt="__summarize__" data-icon="file-text" data-icon-size="14">Summarize this page</button>
+        <button class="chip" data-prompt="What are the key points of this page? Answer concisely." data-icon="list-checks" data-icon-size="14">Key points</button>
+        <button class="chip" data-prompt="Explain this page in simple terms." data-icon="lightbulb" data-icon-size="14">Explain simply</button>
       </div>
-      <button class="send-btn" id="sendBtn" disabled>↑</button>
+      <p class="empty-hint" id="emptyHint" hidden></p>
     </div>
-    <div class="input-hint">Enter to send · Shift+Enter for new line</div>
-  </div>
+    <!-- Pending caret: shown while the model works but has emitted neither thinking, text nor a tool call yet -->
+    <div class="pending" id="pendingRow" hidden role="status" aria-label="Waiting for the model"></div>
+    <div class="jump-wrap"><button class="jump" id="jumpBottom" title="Scroll to bottom" data-icon="arrow-down"></button></div>
+  </main>
 
-  <!-- Settings Overlay -->
-  <div class="settings-overlay" id="settingsOverlay">
-    <div class="settings-content">
-      <div class="settings-header">
-        <span class="settings-title">⚙ Settings</span>
-        <button class="icon-btn" id="btnSettingsClose" title="Close">✕</button>
+  <!-- Composer -->
+  <footer class="composer">
+    <div class="composer-box">
+      <textarea id="chatInput" placeholder="Ask about this page…" rows="1"></textarea>
+      <div class="composer-row">
+        <button class="model-chip" id="modelChip" title="Response model — click to change">
+          <span data-icon="cpu" data-icon-size="13"></span>
+          <span id="modelName">No model</span>
+        </button>
+        <button class="send-btn" id="sendBtn" disabled title="Send" data-icon="arrow-up"></button>
       </div>
-      <div class="settings-body">
-        <div class="settings-field">
-          <label>Font Size</label>
-          <div class="settings-desc">Scales message text only. UI controls keep their size.</div>
+    </div>
+    <div class="composer-hint">Enter to send · Shift+Enter for a new line</div>
+  </footer>
+
+  <!-- Settings sheet -->
+  <div class="sheet-overlay" id="settingsOverlay">
+    <div class="sheet" role="dialog" aria-label="Settings">
+      <div class="sheet-header">
+        <span class="sheet-title">Settings</span>
+        <button class="icon-btn" id="btnSettingsClose" title="Close" data-icon="x"></button>
+      </div>
+
+      <div class="sheet-body">
+        <section class="field">
+          <label>Appearance</label>
+          <div class="segmented" id="themeSeg" role="radiogroup">
+            <button data-theme="auto" data-icon="monitor" data-icon-size="14">Auto</button>
+            <button data-theme="light" data-icon="sun" data-icon-size="14">Light</button>
+            <button data-theme="dark" data-icon="moon" data-icon-size="14">Dark</button>
+          </div>
+        </section>
+
+        <section class="field">
+          <label>Text size</label>
+          <p class="desc">Scales message text only; controls keep their size.</p>
           <div class="scale-row">
             <button class="scale-btn" id="scaleDown" title="Smaller">A−</button>
-            <span class="scale-pct" id="scalePct" title="Reset to 100%">100%</span>
+            <button class="scale-pct" id="scalePct" title="Reset to 100%">100%</button>
             <button class="scale-btn" id="scaleUp" title="Larger">A+</button>
           </div>
-        </div>
-        <div class="settings-field">
-          <label>Language</label>
-          <div class="settings-desc">Reply language. Use “auto” to follow the page/user, or set a specific language (e.g. 中文, English, 日本語).</div>
-          <input type="text" id="settingsLanguage" placeholder="auto" spellcheck="false" />
-        </div>
-        <div class="settings-field">
-          <label>Response Model</label>
-          <div class="settings-desc">Model used for replies. Switching applies immediately and keeps the conversation.</div>
+        </section>
+
+        <section class="field">
+          <label for="settingsLanguage">Reply language</label>
+          <p class="desc">Use <code>auto</code> to follow the page or the way you write, or name a language (中文, English, 日本語…).</p>
+          <input type="text" class="input" id="settingsLanguage" placeholder="auto" spellcheck="false" />
+        </section>
+
+        <section class="field">
+          <label>Response model</label>
+          <p class="desc">Switching applies immediately and keeps the conversation.</p>
           <div class="model-select" id="modelSelect">
             <button type="button" class="model-select-btn" id="modelSelectBtn">
               <span id="modelSelectLabel">— connect to load models —</span>
-              <span class="model-select-caret">▾</span>
+              <span class="caret" data-icon="chevron-down" data-icon-size="14"></span>
             </button>
             <div class="model-select-menu" id="modelSelectMenu" role="listbox"></div>
           </div>
-        </div>
-        <div class="settings-field">
-          <label>Page Styles</label>
-          <div class="settings-desc" id="pageModsDesc">CSS modifications for this site. None saved yet.</div>
+        </section>
+
+        <section class="field">
+          <label>Page styles</label>
+          <p class="desc" id="pageModsDesc">CSS modifications for this site. None saved yet.</p>
           <pre class="page-mods-preview" id="pageModsPreview"></pre>
-          <div class="page-mods-actions">
-            <button class="settings-btn" id="pageModsToggle" disabled>Toggle</button>
-            <button class="settings-btn" id="pageModsRevert" disabled>Revert</button>
+          <div class="row">
+            <button class="btn" id="pageModsToggle" disabled>Toggle</button>
+            <button class="btn danger" id="pageModsRevert" disabled>Revert</button>
           </div>
-        </div>
-        <div class="settings-field">
+        </section>
+
+        <section class="field">
           <label for="settingsBridgeUrl">Bridge URL</label>
-          <div class="settings-desc">Address of the local pi bridge WebSocket server.</div>
-          <input type="text" id="settingsBridgeUrl" placeholder="ws://127.0.0.1:18731" spellcheck="false" />
-        </div>
-        <div class="settings-field">
-          <label for="settingsToken">Auth Token (optional)</label>
-          <div class="settings-desc">If the bridge requires authentication, set the token here.</div>
-          <input type="password" id="settingsToken" placeholder="Leave empty for no auth" spellcheck="false" />
-        </div>
+          <p class="desc">Address of the local pi bridge WebSocket server.</p>
+          <input type="text" class="input" id="settingsBridgeUrl" placeholder="ws://127.0.0.1:18731" spellcheck="false" />
+        </section>
+
+        <section class="field">
+          <label for="settingsToken">Auth token <span class="optional">optional</span></label>
+          <p class="desc">Only if the bridge requires authentication.</p>
+          <input type="password" class="input" id="settingsToken" placeholder="Leave empty for no auth" spellcheck="false" />
+        </section>
       </div>
-      <div class="settings-actions">
-        <button class="settings-btn primary" id="settingsSave">Save & Reconnect</button>
-        <button class="settings-btn" id="settingsTest">Test Connection</button>
+
+      <div class="sheet-footer">
+        <button class="btn primary" id="settingsSave">Save &amp; reconnect</button>
+        <button class="btn" id="settingsTest">Test connection</button>
+        <span class="sheet-status" id="settingsStatus"></span>
       </div>
-      <div class="settings-status" id="settingsStatus"></div>
     </div>
   </div>
-
-  <script type="module">
-    import { marked } from "marked";
-    import "katex/dist/katex.min.css";
-    import markedKatex from "marked-katex-extension";
-    import { storage } from "wxt/utils/storage";
-
-    // ─── Drag guard (Chromium side-panel bug workaround) ────────
-    // Blink bug: rapid repeated text drags can lose `dragend`, leaving the
-    // renderer's drag state stuck — afterwards ALL mouse/keyboard input to the
-    // panel is silently swallowed (wheel scrolling still works) until the
-    // document is reloaded.
-    //
-    // `-webkit-user-drag: none` does NOT prevent this: selection drags bypass it
-    // entirely (DragController::DraggableNode returns early with
-    // kDragSourceActionSelection when the press lands inside an existing
-    // selection, without consulting user-drag style; that style only gates
-    // element/link/image drags).
-    //
-    // Canceling `dragstart` is the reliable guard: MouseEventManager::TryStartDrag
-    // bails out before StartDrag()/DoSystemDrag(), so no browser-level drag
-    // session ever begins and the teardown race can't be entered. Selection and
-    // copy are unaffected — dragging text *out of* the panel just stops working.
-    // (Pasting text into the input still works: that's dragover/drop, not dragstart.)
-    document.addEventListener("dragstart", (e) => e.preventDefault(), true);
-
-    // Render $...$ (inline) and $$...$$ (block) math via KaTeX. nonStandard lets
-    // us parse $...$ even when not surrounded by spaces (AI output is often
-    // $E=mc^2$ glued to text). throwOnError falls back to raw text on failure.
-    marked.use(markedKatex({ throwOnError: false, nonStandard: true }));
-
-    // ─── Font Scale (global) ───────────────────────────────────────
-    const FONT_SCALE_KEY = "local:pi_font_scale";
-    const FONT_SCALE_MIN = 0.8;
-    const FONT_SCALE_MAX = 1.6;
-    let currentFontScale = 1;
-
-    function applyFontScale(scale) {
-      currentFontScale = Math.min(FONT_SCALE_MAX, Math.max(FONT_SCALE_MIN, scale));
-      document.documentElement.style.setProperty("--font-scale", String(currentFontScale));
-      const pct = document.getElementById("scalePct");
-      if (pct) pct.textContent = `${Math.round(currentFontScale * 100)}%`;
-      const down = document.getElementById("scaleDown");
-      const up = document.getElementById("scaleUp");
-      if (down) down.disabled = currentFontScale <= FONT_SCALE_MIN + 0.001;
-      if (up) up.disabled = currentFontScale >= FONT_SCALE_MAX - 0.001;
-    }
-
-    async function loadFontScale() {
-      const s = (await storage.getItem(FONT_SCALE_KEY)) ?? 1;
-      applyFontScale(Number(s) || 1);
-    }
-    async function saveFontScale(scale) {
-      applyFontScale(scale);
-      await storage.setItem(FONT_SCALE_KEY, currentFontScale);
-    }
-    loadFontScale();
-
-    // ─── DOM ──────────────────────────────────────────────────────
-    const messagesEl = document.getElementById("messages");
-    const chatInput = document.getElementById("chatInput");
-    const sendBtn = document.getElementById("sendBtn");
-    const connBanner = document.getElementById("connBanner");
-    const pageUrl = document.getElementById("pageUrl");
-    const btnClear = document.getElementById("btnClear");
-    const btnSettings = document.getElementById("btnSettings");
-    const btnSummarize = document.getElementById("btnSummarize");
-    const btnDarkMode = document.getElementById("btnDarkMode");
-    const btnPageMods = document.getElementById("btnPageMods");
-    const btnStop = document.getElementById("btnStop");
-
-    // ─── State ───────────────────────────────────────────────────
-    let messages = [];
-    let connected = false;
-    let isProcessing = false;
-    let autoScrolling = true;
-    let availableModels = [];
-    let currentModel = null;
-
-    // ─── Connect to background ────────────────────────────────────
-    let port = null;
-
-    function connectState() {
-      if (port) {
-        try { port.disconnect(); } catch {}
-      }
-      try {
-        port = chrome.runtime.connect({ name: "state" });
-        port.onMessage.addListener((msg) => {
-          if (msg.type === "state") {
-            updateFromState(msg.state);
-          } else if (msg.type === "delta") {
-            handleDelta(msg.messageId, msg.delta);
-          }
-        });
-        port.onDisconnect.addListener(() => {
-          port = null;
-          // Reconnect after a short delay
-          setTimeout(connectState, 500);
-        });
-      } catch (err) {
-        console.error("[sidepanel] Failed to connect:", err);
-        setTimeout(connectState, 2000);
-      }
-    }
-
-    // Initialize the state connection once. Guard against script re-execution
-    // (e.g. WXT HMR / chunk reload) creating duplicate ports + listeners, which
-    // is the most likely cause of the intermittent duplicated-text bug.
-    // Legitimate reconnects still work: they go through the onDisconnect →
-    // setTimeout(connectState) path inside the function, not this top-level call.
-    if (window.__piStateConnected) {
-      console.warn("[pi] state connection already initialized — skipping");
-    } else {
-      window.__piStateConnected = true;
-      connectState();
-    }
-
-    // ─── Add a summarize loading state ────────────────────────────
-    let summarizeTimeout = null;
-
-    function clearSummarizeTimeout() {
-      if (summarizeTimeout) {
-        clearTimeout(summarizeTimeout);
-        summarizeTimeout = null;
-      }
-    }
-
-    function showSummarizing() {
-      connBanner.className = "conn-banner processing";
-      connBanner.textContent = "⏳ Summarizing…";
-      clearSummarizeTimeout();
-      // 30s safety net (tools + AI generation can take a while)
-      summarizeTimeout = setTimeout(() => {
-        connBanner.className = "conn-banner disconnected";
-        connBanner.textContent = "⏱️ Summarize timed out — check bridge";
-      }, 30000);
-    }
-
-    function updateFromState(state) {
-      const wasConnected = connected;
-      connected = state.connected;
-      isProcessing = state.isProcessing;
-      messages = state.messages || [];
-      availableModels = state.availableModels || [];
-      currentModel = state.currentModel || null;
-
-      // Connection banner — with grace period to avoid flash on reconnect
-      if (isProcessing) {
-        clearSummarizeTimeout();
-        connBanner.className = "conn-banner processing";
-        connBanner.textContent = "⏳ pi is thinking…";
-        btnStop.style.display = "";
-      } else if (connected) {
-        connBanner.className = "conn-banner connected";
-        connBanner.textContent = `🟢 Bridge connected${state.bridgeVersion ? ` v` + state.bridgeVersion : ""}`;
-        btnStop.style.display = "none";
-      } else if (wasConnected && !state.connected) {
-        // Was connected, now disconnected — keep showing connected briefly
-        connBanner.className = "conn-banner connected";
-        connBanner.textContent = "🔄 Reconnecting…";
-      } else {
-        connBanner.className = "conn-banner disconnected";
-        connBanner.textContent = "🔴 Bridge disconnected — click to reconnect";
-        btnStop.style.display = "none";
-      }
-
-      // Page context
-      if (state.pageContext) {
-        pageUrl.textContent = state.pageContext.title || state.pageContext.url;
-      }
-
-      // Messages
-      renderMessages();
-
-      // Model picker (refresh in place when a models broadcast arrives)
-      renderModelSelect();
-
-      // Page mods button (🎨) — three-state based on state.pageMods
-      updatePageModsButton(state.pageMods);
-
-      // Send button
-      sendBtn.disabled = !connected || isProcessing || !chatInput.value.trim();
-    }
-
-    function updatePageModsButton(pageMods) {
-      const btn = btnPageMods;
-      const preview = document.getElementById("pageModsPreview");
-      const desc = document.getElementById("pageModsDesc");
-      const toggleBtn = document.getElementById("pageModsToggle");
-      const revertBtn = document.getElementById("pageModsRevert");
-      if (!pageMods || pageMods.count === 0) {
-        btn.disabled = true;
-        btn.textContent = "🎨";
-        if (desc) desc.textContent = pageMods ? `No saved CSS for ${pageMods.origin}.` : "Open a web page to manage its styles.";
-        if (preview) { preview.classList.remove("has-content"); preview.textContent = ""; }
-        if (toggleBtn) toggleBtn.disabled = true;
-        if (revertBtn) revertBtn.disabled = true;
-        return;
-      }
-      btn.disabled = false;
-      btn.textContent = pageMods.applied ? "🎨" : "🖌";
-      if (desc) desc.textContent = `${pageMods.applied ? "Applied" : "Disabled"} · ${pageMods.origin}`;
-      if (preview) {
-        preview.textContent = pageMods.css.slice(0, 2000) + (pageMods.css.length > 2000 ? "\n…" : "");
-        preview.classList.add("has-content");
-      }
-      if (toggleBtn) { toggleBtn.disabled = false; toggleBtn.textContent = pageMods.applied ? "Turn Off" : "Turn On"; }
-      if (revertBtn) revertBtn.disabled = false;
-    }
-
-    // ─── Handle streaming delta (tiny payload — avoids port size limits) ──
-    function handleDelta(messageId, delta) {
-      const msg = messages.find((m) => m.id === messageId);
-      if (!msg) {
-        // Out of sync — fetch a fresh full state and apply it to recover.
-        chrome.runtime.sendMessage({ type: "get_state" }).then((s) => {
-          if (s) updateFromState(s);
-        }).catch(() => {});
-        return;
-      }
-      // Ignore deltas for a message that's already been finalized by a full-state update.
-      if (msg.isStreaming === false) return;
-      msg.content += delta;
-      const el = msgElements.get(messageId);
-      if (el) {
-        el.className = `msg ${msg.role} streaming`;
-        el.innerHTML = renderContentSimple(msg.content);
-        if (autoScrolling) {
-          requestAnimationFrame(() => {
-            messagesEl.scrollTop = messagesEl.scrollHeight;
-          });
-        }
-      }
-    }
-
-    // ─── Render Messages (incremental — no full rebuilds) ──────────
-    const msgElements = new Map(); // messageId → HTMLElement
-
-    /** Find the next DOM element that should come after the given message */
-    function findNextSibling(msgId, allMessages) {
-      const idx = allMessages.findIndex((m) => m.id === msgId);
-      // Look forward in array for an already-rendered element to insert before
-      for (let i = idx + 1; i < allMessages.length; i++) {
-        const existing = msgElements.get(allMessages[i].id);
-        if (existing) return existing;
-      }
-      return null; // no sibling → appendChild
-    }
-
-    function renderMessages() {
-      if (!messages.length) {
-        messagesEl.innerHTML = "";
-        msgElements.clear();
-        return;
-      }
-
-      let hasNew = false;
-      let lastStreamingEl = null;
-
-      for (const msg of messages) {
-        let el = msgElements.get(msg.id);
-
-        if (!el) {
-          // New message — insert at correct DOM position matching array order
-          el = document.createElement("div");
-          el.className = `msg ${msg.role}`;
-          // Find the next existing sibling in DOM order
-          const nextEl = findNextSibling(msg.id, messages);
-          messagesEl.insertBefore(el, nextEl);
-          msgElements.set(msg.id, el);
-          hasNew = true;
-        }
-
-        // Update streaming state
-        if (msg.isStreaming) {
-          el.className = `msg ${msg.role} streaming`;
-          // Streaming: use fast simple renderer (handles truncated syntax gracefully)
-          el.innerHTML = renderContentSimple(msg.content);
-          lastStreamingEl = el;
-        } else {
-          el.classList.remove("streaming");
-          // Completed: use full Markdown renderer once
-          if (!el.dataset.rendered) {
-            el.innerHTML = renderContentFull(msg.content);
-            el.dataset.rendered = "1";
-          }
-        }
-      }
-
-      // Remove stale elements (messages that were removed)
-      for (const [id, el] of msgElements) {
-        if (!messages.find((m) => m.id === id)) {
-          el.remove();
-          msgElements.delete(id);
-        }
-      }
-
-      // Auto scroll
-      if (autoScrolling || hasNew || lastStreamingEl) {
-        requestAnimationFrame(() => {
-          messagesEl.scrollTop = messagesEl.scrollHeight;
-        });
-      }
-    }
-
-    // ─── Streaming renderer (fast, tolerates incomplete Markdown) ──
-    function renderContentSimple(text) {
-      if (!text) return "";
-      let html = text
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;");
-
-      // Code blocks (if complete)
-      html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
-        return `<pre><code>${escapeHtml(code)}</code></pre>`;
-      });
-
-      // Inline code
-      html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
-
-      // Bold
-      html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-
-      // Italic
-      html = html.replace(/\*([^*]+)\*/g, "<em>$1</em>");
-
-      // Lists
-      html = html.replace(/^- (.+)$/gm, "<li>$1</li>");
-      html = html.replace(/(<li>.*<\/li>\n?)+/g, "<ul>$&</ul>");
-
-      // Simple line breaks
-      html = html.replace(/\n\n/g, "</p><p>");
-      html = html.replace(/\n/g, "<br>");
-
-      return `<p>${html}</p>`;
-    }
-
-    // ─── Full Markdown renderer (used once when streaming finishes) ──
-    function renderContentFull(text) {
-      if (!text) return "";
-      try {
-        // Configure marked for safe rendering
-        marked.setOptions({
-          breaks: true,
-          gfm: true,
-        });
-        return marked.parse(text);
-      } catch {
-        // Fallback to simple renderer if marked fails
-        return renderContentSimple(text);
-      }
-    }
-
-    function escapeHtml(text) {
-      return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    }
-
-    // ─── Send Message ─────────────────────────────────────────────
-    async function sendMessage() {
-      const text = chatInput.value.trim();
-      if (!text || !connected || isProcessing) return;
-
-      chatInput.value = "";
-      chatInput.style.height = "auto";
-      sendBtn.disabled = true;
-
-      await chrome.runtime.sendMessage({ type: "prompt", message: text });
-    }
-
-    chatInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
-        sendMessage();
-      }
-    });
-
-    chatInput.addEventListener("input", () => {
-      // Auto-resize
-      chatInput.style.height = "auto";
-      chatInput.style.height = Math.min(chatInput.scrollHeight, 150) + "px";
-      sendBtn.disabled = !connected || isProcessing || !chatInput.value.trim();
-    });
-
-    sendBtn.addEventListener("click", sendMessage);
-
-    // ─── Actions ───────────────────────────────────────────────────
-    btnSummarize.addEventListener("click", async () => {
-      showSummarizing();
-      try {
-        await chrome.runtime.sendMessage({ type: "summarize" });
-      } catch (err) {
-        connBanner.className = "conn-banner disconnected";
-        connBanner.textContent = `❌ Error: ${err.message}`;
-      }
-    });
-
-    btnStop.addEventListener("click", () => {
-      chrome.runtime.sendMessage({ type: "abort" }).catch(() => {});
-      connBanner.className = "conn-banner connected";
-      connBanner.textContent = "⏹ Generation stopped";
-    });
-
-    btnDarkMode.addEventListener("click", async () => {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (tab?.id) {
-        await chrome.tabs.sendMessage(tab.id, {
-          type: "execute_tool",
-          toolCallId: "sidepanel-dark",
-          toolName: "toggle_dark_mode",
-          args: {},
-        }).catch(() => {});
-      }
-    });
-
-    btnClear.addEventListener("click", () => {
-      if (confirm("Clear all messages?")) {
-        chrome.runtime.sendMessage({ type: "clear_messages" }).catch(() => {});
-      }
-    });
-
-    // 🎨 Page mods toggle (header button) — single click toggles on/off.
-    btnPageMods.addEventListener("click", () => {
-      chrome.runtime.sendMessage({ type: "toggle_page_mods", action: "toggle" }).catch(() => {});
-    });
-
-    // Settings panel: Page Styles management buttons.
-    document.getElementById("pageModsToggle").addEventListener("click", () => {
-      chrome.runtime.sendMessage({ type: "toggle_page_mods", action: "toggle" }).catch(() => {});
-    });
-
-    // Revert with double-click confirmation (button turns red, must click again).
-    let revertConfirmTimer = null;
-    document.getElementById("pageModsRevert").addEventListener("click", () => {
-      const btn = document.getElementById("pageModsRevert");
-      if (!btn.classList.contains("confirm")) {
-        btn.classList.add("confirm");
-        btn.textContent = "Click again to delete";
-        revertConfirmTimer = setTimeout(() => {
-          btn.classList.remove("confirm");
-          btn.textContent = "Revert";
-        }, 3000);
-        return;
-      }
-      clearTimeout(revertConfirmTimer);
-      btn.classList.remove("confirm");
-      btn.textContent = "Revert";
-      chrome.runtime.sendMessage({ type: "revert_page_mods" }).catch(() => {});
-    });
-
-    // ─── Settings Overlay ─────────────────────────────────────────
-    const settingsOverlay = document.getElementById("settingsOverlay");
-    const settingsBridgeUrl = document.getElementById("settingsBridgeUrl");
-    const settingsLanguage = document.getElementById("settingsLanguage");
-    const settingsToken = document.getElementById("settingsToken");
-    const modelSelectBtn = document.getElementById("modelSelectBtn");
-    const modelSelectLabel = document.getElementById("modelSelectLabel");
-    const modelSelectMenu = document.getElementById("modelSelectMenu");
-    const settingsSave = document.getElementById("settingsSave");
-    const settingsTest = document.getElementById("settingsTest");
-    const settingsStatus = document.getElementById("settingsStatus");
-    const btnSettingsClose = document.getElementById("btnSettingsClose");
-
-    let pendingModelValue = ""; // "provider/modelId" while a switch is in flight
-
-    function modelLabel(m) {
-      return m.name && m.name !== m.modelId ? `${m.name} · ${m.provider}` : `${m.modelId} · ${m.provider}`;
-    }
-
-    function renderModelSelect() {
-      if (!modelSelectBtn) return;
-      const cur = currentModel ? `${currentModel.provider}/${currentModel.modelId}` : "";
-      if (!availableModels.length) {
-        modelSelectBtn.disabled = true;
-        modelSelectLabel.textContent = connected
-          ? "No models found — check pi auth, or restart the bridge"
-          : "— connect to load models —";
-        modelSelectMenu.classList.remove("open");
-        modelSelectMenu.innerHTML = "";
-        return;
-      }
-      modelSelectBtn.disabled = false;
-      const curModel = availableModels.find((m) => `${m.provider}/${m.modelId}` === cur);
-      modelSelectLabel.textContent = curModel ? modelLabel(curModel) : "Select a model…";
-      modelSelectMenu.innerHTML = availableModels
-        .map((m) => {
-          const v = `${m.provider}/${m.modelId}`;
-          return `<button type="button" class="model-select-opt${v === cur ? " current" : ""}" data-value="${v}">${modelLabel(m)}</button>`;
-        })
-        .join("");
-      // A pending switch just landed — confirm it in the status line.
-      if (pendingModelValue && cur === pendingModelValue) {
-        pendingModelValue = "";
-        settingsStatus.textContent = "✓ Model switched";
-        settingsStatus.className = "settings-status ok";
-      }
-    }
-
-    async function openSettings() {
-      settingsBridgeUrl.value = (await storage.getItem("local:pi_bridge_url")) ?? "ws://127.0.0.1:18731";
-      settingsToken.value = (await storage.getItem("local:pi_bridge_token")) ?? "";
-      settingsLanguage.value = (await storage.getItem("local:pi_language")) ?? "auto";
-      renderModelSelect();
-      // Ask the bridge for a fresh model list while the panel is open.
-      chrome.runtime.sendMessage({ type: "refresh_models" }).catch(() => {});
-      settingsStatus.textContent = "";
-      settingsStatus.className = "settings-status";
-      settingsOverlay.classList.add("open");
-    }
-    function closeSettings() {
-      settingsOverlay.classList.remove("open");
-      modelSelectMenu.classList.remove("open");
-    }
-
-    btnSettings.addEventListener("click", openSettings);
-    btnSettingsClose.addEventListener("click", closeSettings);
-
-    // Font scale controls
-    document.getElementById("scaleDown").addEventListener("click", () => saveFontScale(currentFontScale - 0.1));
-    document.getElementById("scaleUp").addEventListener("click", () => saveFontScale(currentFontScale + 0.1));
-    document.getElementById("scalePct").addEventListener("click", () => saveFontScale(1));
-
-    settingsOverlay.addEventListener("click", (e) => {
-      if (e.target === settingsOverlay) closeSettings();
-    });
-
-    // Custom model dropdown interactions
-    modelSelectBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (modelSelectBtn.disabled) return;
-      modelSelectMenu.classList.toggle("open");
-    });
-    modelSelectMenu.addEventListener("click", (e) => {
-      const opt = e.target.closest(".model-select-opt");
-      if (!opt) return;
-      modelSelectMenu.classList.remove("open");
-      const value = opt.dataset.value;
-      const slash = value.indexOf("/");
-      const provider = value.slice(0, slash);
-      const modelId = value.slice(slash + 1);
-      pendingModelValue = value;
-      modelSelectLabel.textContent = opt.textContent;
-      chrome.runtime.sendMessage({ type: "set_model", provider, modelId }).catch(() => {});
-      settingsStatus.textContent = "⏳ Switching model…";
-      settingsStatus.className = "settings-status";
-    });
-    document.addEventListener("click", (e) => {
-      if (!e.target.closest(".model-select")) modelSelectMenu.classList.remove("open");
-    });
-
-    settingsSave.addEventListener("click", async () => {
-      await storage.setItem("local:pi_bridge_url", settingsBridgeUrl.value.trim());
-      await storage.setItem("local:pi_bridge_token", settingsToken.value.trim());
-      const lang = settingsLanguage.value.trim() || "auto";
-      await storage.setItem("local:pi_language", lang);
-      chrome.runtime.sendMessage({ type: "set_language", language: lang }).catch(() => {});
-      chrome.runtime.sendMessage({ type: "reconnect" }).catch(() => {});
-      settingsStatus.textContent = "✓ Saved — reconnecting…";
-      settingsStatus.className = "settings-status ok";
-      setTimeout(closeSettings, 800);
-    });
-
-    settingsTest.addEventListener("click", async () => {
-      const url = settingsBridgeUrl.value.trim();
-      settingsStatus.textContent = "Connecting…";
-      settingsStatus.className = "settings-status";
-      try {
-        const ws = new WebSocket(url);
-        await new Promise((resolve, reject) => {
-          ws.onopen = () => { ws.close(); resolve(); };
-          ws.onerror = () => reject(new Error("Connection failed"));
-          setTimeout(() => reject(new Error("Timeout")), 3000);
-        });
-        settingsStatus.textContent = "✓ Connection successful";
-        settingsStatus.className = "settings-status ok";
-      } catch (err) {
-        settingsStatus.textContent = `✕ ${err.message}`;
-        settingsStatus.className = "settings-status err";
-      }
-    });
-
-    connBanner.addEventListener("click", () => {
-      if (!connected) {
-        chrome.runtime.sendMessage({ type: "reconnect" });
-        connBanner.textContent = "🔄 Reconnecting…";
-      }
-    });
-
-    // Detect scroll
-    messagesEl.addEventListener("scroll", () => {
-      const threshold = 30;
-      autoScrolling = (messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight) < threshold;
-    });
-
-    // Focus input
-    chatInput.focus();
-  </script>
 </body>
 </html>

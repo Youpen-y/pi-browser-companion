@@ -9,6 +9,7 @@
 https://github.com/user-attachments/assets/5f98813f-d0d6-484a-ac95-dae7d73055e0
 
 - **📄 Summarize & chat**: extract page content, generate summaries, discuss what's on the page
+- **🧠 Thinking**: the model's reasoning streams into a collapsible block (expanded while thinking, folded to "Thought for 8s" afterwards); every tool call shows its input, result and duration
 - **🎨 Modify pages**: let pi adjust styles, layout, and visuals (CSS persists per-site, reapplied on refresh)
 - **📑 PDF support**: auto-extract PDF text; scanned PDFs render page images for the vision model
 - **📁 Local files**: controlled `safe_read` / `list_dir` with hard filtering of sensitive paths (`~/.ssh`, `auth.json`, `.env`, …)
