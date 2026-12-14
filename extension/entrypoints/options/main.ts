@@ -7,11 +7,13 @@ import { browser } from "wxt/browser";
 const STORE = {
   url: "local:pi_bridge_url",
   token: "local:pi_bridge_token",
+  ocrUrl: "local:pi_ocr_url",
   theme: "local:pi_theme",
 } as const;
 
 const bridgeUrl = document.getElementById("bridgeUrl") as HTMLInputElement;
 const bridgeToken = document.getElementById("bridgeToken") as HTMLInputElement;
+const ocrUrlInput = document.getElementById("ocrUrl") as HTMLInputElement;
 const statusDot = document.getElementById("statusDot") as HTMLElement;
 const statusText = document.getElementById("statusText") as HTMLElement;
 const statusLine = document.getElementById("statusLine") as HTMLElement;
@@ -49,6 +51,7 @@ storage.getItem<string>(STORE.theme).then((pref) => {
 async function load() {
   bridgeUrl.value = (await storage.getItem<string>(STORE.url)) ?? "ws://127.0.0.1:18731";
   bridgeToken.value = (await storage.getItem<string>(STORE.token)) ?? "";
+  ocrUrlInput.value = (await storage.getItem<string>(STORE.ocrUrl)) ?? "";
 }
 
 function setStatus(text: string, cls: "" | "ok" | "err" = "") {
@@ -59,6 +62,10 @@ function setStatus(text: string, cls: "" | "ok" | "err" = "") {
 async function save() {
   await storage.setItem(STORE.url, bridgeUrl.value.trim());
   await storage.setItem(STORE.token, bridgeToken.value.trim());
+  await storage.setItem(STORE.ocrUrl, ocrUrlInput.value.trim());
+  // The OCR URL is applied live via the background page; no reconnect needed,
+  // but a bridge restart also picks it up from storage on connect.
+  browser.runtime.sendMessage({ type: "set_ocr_url", url: ocrUrlInput.value.trim() }).catch(() => {});
   browser.runtime.sendMessage({ type: "reconnect" }).catch(() => {});
   setStatus("Saved — reconnecting…", "ok");
   setTimeout(checkState, 1500);

@@ -45,13 +45,25 @@ export default defineContentScript({
         meta: getMetaTags(),
       };
 
+      // A directly opened image has no DOM text either — OCR reads what's in it.
+      if (imagePageUrl()) {
+        ctx.textContent = "[This page is an image. Call read_page_content to read the text inside it with OCR.]";
+        ctx.length = 0;
+        return ctx;
+      }
+
       // PDF pages have no DOM text — surface a hint so the AI knows to call
-      // read_page_content (which fetches bytes and extracts via the bridge).
-      if (isPdfPage()) {
+      // read_page_content (which fetches the bytes via the background and
+      // processes them with the OCR service).
+      if (pdfPageUrl()) {
         ctx.textContent = "[This page is a PDF document. Call read_page_content to extract its text.]";
         ctx.length = 0;
         return ctx;
       }
+
+      // Tell the agent about the prominent images (the bridge lists them in the
+      // page context) so it can OCR one when the user asks about text inside it.
+      ctx.images = collectImages();
 
       if (ReadabilityCtor) {
         const result = extractArticle();
@@ -243,47 +255,114 @@ export default defineContentScript({
       return out;
     }
 
-    /** Detect whether the current page is a PDF rendered by Chrome's built-in viewer.
-     *  Chrome loads the URL as-is but renders it via PDFium, so the DOM has no
-     *  article text — we must fetch the raw bytes and let the bridge parse them. */
-    function isPdfPage(): boolean {
-      if (document.contentType === "application/pdf") return true;
-      // Fallbacks: some embed/object layouts also indicate PDF.
-      const embed = document.querySelector("embed[type='application/pdf'], object[type='application/pdf']");
-      return !!embed;
+    /** The current page when it is a directly opened image (Chrome's image viewer), else null. */
+    function imagePageUrl(): string | null {
+      return document.contentType.startsWith("image/") ? location.href : null;
     }
 
-    /** Fetch the current PDF as base64 (same-origin, so cookies/auth travel). */
-    async function fetchPdfAsBase64(): Promise<string> {
-      const resp = await fetch(location.href, { credentials: "include" });
-      if (!resp.ok) {
-        throw new Error(`PDF fetch failed: ${resp.status} ${resp.statusText}`);
+    /** The largest images on the page, biggest first — what the agent is told about (and can OCR). */
+    function collectImages(limit = 5): NonNullable<PageContext["images"]> {
+      const MIN_SIDE = 200;
+      const seen = new Set<string>();
+      const out: NonNullable<PageContext["images"]> = [];
+      for (const img of document.querySelectorAll<HTMLImageElement>("img")) {
+        const src = img.currentSrc || img.src;
+        if (!src || src.startsWith("data:") || seen.has(src)) continue;
+        const width = Math.max(img.naturalWidth, img.width);
+        const height = Math.max(img.naturalHeight, img.height);
+        if (width < MIN_SIDE || height < MIN_SIDE) continue; // icons, avatars, emoji
+        seen.add(src);
+        out.push({ src, alt: img.alt?.trim() || undefined, width, height });
       }
-      const blob = await resp.blob();
-      return await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result as string);
-        reader.onerror = () => reject(reader.error ?? new Error("FileReader error"));
-        reader.readAsDataURL(blob);
-      });
+      return out.sort((a, b) => b.width * b.height - a.width * a.height).slice(0, limit);
+    }
+
+    /** Hosts an agent-chosen image URL must not target: the machine's own services and
+     *  cloud metadata endpoints. A prompt-injected page could otherwise aim the
+     *  extension's credentialed fetch at them and read the result back through OCR.
+ *  The page's own host is allowed (the user is already there). */
+    function isBlockedImageHost(host: string): boolean {
+      const h = host.toLowerCase().replace(/^\[|\]$/g, "");
+      return (
+        h === "localhost" || h.endsWith(".localhost") || h === "0.0.0.0" ||
+        /^127\./.test(h) || /^169\.254\./.test(h) || h === "::" || h === "::1"
+      );
+    }
+
+    /** Marker for an image the background or bridge must fetch. A data URL is bytes
+     *  already, so it passes straight through as the base64 form. */
+    function imageMarker(src: string): string {
+      if (src.startsWith("data:")) return `PI_IMAGE_V1::${src}`;
+      const abs = new URL(src, location.href);
+      if (/^https?:$/.test(abs.protocol) && abs.hostname !== location.hostname && isBlockedImageHost(abs.hostname)) {
+        throw new Error(`refusing to fetch an image from ${abs.hostname}`);
+      }
+      return `${abs.protocol === "file:" ? "PI_IMAGE_FILE_V1::" : "PI_IMAGE_URL_V1::"}${abs.href}`;
+    }
+
+    /** Return the PDF's URL when the current page is a PDF (Chrome's built-in
+     *  viewer or an embedded viewer), else null.
+     *  Chrome keeps the original URL for viewer pages, but a content script
+     *  cannot fetch it from there — the viewer's own origin blocks the
+     *  cross-origin request — so we hand the URL to the background, which
+     *  fetches it under the extension's host permissions. */
+    function pdfPageUrl(): string | null {
+      if (document.contentType === "application/pdf") return location.href;
+      // Fallback: an embedded viewer — the PDF lives at the embed/object src.
+      const embed = document.querySelector(
+        "embed[type='application/pdf'], object[type='application/pdf']",
+      ) as (HTMLObjectElement & HTMLEmbedElement) | null;
+      if (embed) {
+        const src = embed.src || embed.data || "";
+        try {
+          return new URL(src, location.href).href;
+        } catch {
+          return null;
+        }
+      }
+      return null;
     }
 
     async function execTool(toolName: string, args: Record<string, unknown>): Promise<{ text: string; isError?: boolean }> {
       try {
         switch (toolName) {
           case "read_page_content": {
-            // PDF pages have no DOM text — fetch raw bytes and let the bridge
-            // extract via clawpdf (text + image fallback for scanned docs).
-            if (isPdfPage()) {
-              try {
-                const base64 = await fetchPdfAsBase64();
-                return { text: `PI_PDF_V1::${base64}` };
-              } catch (err) {
-                return { text: `❌ Failed to fetch PDF: ${(err as Error).message}`, isError: true };
-              }
+            // PDF and image pages have no DOM text. Return the media URL as a marker; the
+            // background fetches the bytes (viewer origins block content-script
+            // fetches) and the bridge runs them through OCR.
+            const pdfUrl = pdfPageUrl();
+            if (pdfUrl) {
+              return { text: `PI_PDF_URL_V1::${pdfUrl}` };
+            }
+            const imageUrl = imagePageUrl();
+            if (imageUrl) {
+              return { text: `PI_IMAGE_URL_V1::${imageUrl}` };
             }
             const ctx = getPageContext();
             return { text: `# ${ctx.title}\n\n${ctx.textContent || ctx.content || ""}` };
+          }
+
+          case "ocr_image": {
+            // Resolve the pick to an image URL marker; data: URLs (canvas) go as is.
+            const url = args.url as string | undefined;
+            const selector = args.selector as string | undefined;
+            const index = args.index as number | undefined;
+            if (url) return { text: imageMarker(url) };
+            if (selector) {
+              const el = document.querySelector(selector);
+              if (!el) throw new Error(`No element matches selector: ${selector}`);
+              if (el instanceof HTMLCanvasElement) return { text: `PI_IMAGE_V1::${el.toDataURL("image/png")}` };
+              const src = el instanceof HTMLImageElement ? el.currentSrc || el.src : "";
+              if (!src) throw new Error(`Selector must match an <img> or <canvas>: ${selector}`);
+              return { text: imageMarker(src) };
+            }
+            if (typeof index === "number") {
+              const list = collectImages();
+              const hit = list[index - 1];
+              if (!hit) throw new Error(`There is no image #${index} on this page (found ${list.length})`);
+              return { text: imageMarker(hit.src) };
+            }
+            throw new Error("Provide one of: index, url or selector");
           }
 
           case "read_selection": {

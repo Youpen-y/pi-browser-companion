@@ -16,6 +16,17 @@ export interface PageContext {
   selection?: string;
   viewport?: { width: number; height: number };
   meta?: Record<string, string>;
+  /** The largest images on the page (photos, screenshots…), biggest first — the agent can OCR them with `ocr_image`. */
+  images?: PageInfo[];
+}
+
+/** An image on the page worth telling the agent about. */
+export interface PageInfo {
+  /** Absolute image URL. */
+  src: string;
+  alt?: string;
+  width: number;
+  height: number;
 }
 
 export type BridgeToExtension =

@@ -35,6 +35,12 @@
         <p class="desc">Only if the bridge requires authentication.</p>
         <input type="password" id="bridgeToken" placeholder="Leave empty for no auth" spellcheck="false" />
       </div>
+
+      <div class="field">
+        <label for="ocrUrl">OCR service URL <span class="optional">for PDF processing</span></label>
+        <p class="desc">Base URL of an OpenAI-compatible multimodal OCR endpoint (e.g. llama-server with PaddleOCR-VL). PDF pages are rendered and OCR'd by this service.</p>
+        <input type="text" id="ocrUrl" placeholder="http://100.94.110.66:8901" spellcheck="false" />
+      </div>
     </section>
 
     <section class="card">

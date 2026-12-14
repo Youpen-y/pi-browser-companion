@@ -18,7 +18,7 @@ import {
   createElement,
   ArrowDown, ArrowUp, Braces, Check, ChevronDown, CircleAlert, Cpu, EyeOff, ExternalLink, File, FileText,
   FolderOpen, Globe, Highlighter, Layers, Lightbulb, List, ListChecks, LoaderCircle, Monitor, Moon,
-  Brain, MousePointerClick, Paintbrush, Pi, Plug, PlugZap, ScanSearch, Settings, Square, SquarePen, Sun,
+  Brain, MousePointerClick, Paintbrush, Pi, Plug, PlugZap, ScanSearch, ScanText, Settings, Square, SquarePen, Sun,
   Tags, Terminal, TextSelect, Undo2, Wrench, X,
   type IconNode,
 } from "lucide";
@@ -77,6 +77,7 @@ function h(tag: string, attrs: Record<string, string> = {}, ...children: (Node |
 /** Human-readable label + glyph per tool (anything unknown falls back to a wrench). */
 const TOOL_META: Record<string, { label: string; icon: IconNode }> = {
   read_page_content: { label: "Read page", icon: FileText },
+  ocr_image: { label: "OCR image", icon: ScanText },
   read_selection: { label: "Read selection", icon: TextSelect },
   get_page_headings: { label: "Get headings", icon: List },
   get_page_metadata: { label: "Get metadata", icon: Tags },
@@ -148,6 +149,7 @@ const settingsOverlay = $("settingsOverlay");
 const settingsBridgeUrl = $<HTMLInputElement>("settingsBridgeUrl");
 const settingsLanguage = $<HTMLInputElement>("settingsLanguage");
 const settingsToken = $<HTMLInputElement>("settingsToken");
+const settingsOcrUrl = $<HTMLInputElement>("settingsOcrUrl");
 const modelSelect = $("modelSelect");
 const modelSelectBtn = $<HTMLButtonElement>("modelSelectBtn");
 const modelSelectLabel = $("modelSelectLabel");
@@ -854,6 +856,7 @@ async function openSettings() {
   settingsBridgeUrl.value = (await storage.getItem<string>("local:pi_bridge_url")) ?? "ws://127.0.0.1:18731";
   settingsToken.value = (await storage.getItem<string>("local:pi_bridge_token")) ?? "";
   settingsLanguage.value = (await storage.getItem<string>("local:pi_language")) ?? "auto";
+  settingsOcrUrl.value = (await storage.getItem<string>("local:pi_ocr_url")) ?? "";
   renderModelSelect();
   // Ask the bridge for a fresh model list while the panel is open.
   browser.runtime.sendMessage({ type: "refresh_models" }).catch(() => {});
@@ -910,7 +913,10 @@ settingsSave.addEventListener("click", async () => {
   await storage.setItem("local:pi_bridge_token", settingsToken.value.trim());
   const lang = settingsLanguage.value.trim() || "auto";
   await storage.setItem("local:pi_language", lang);
+  const ocrUrl = settingsOcrUrl.value.trim();
+  await storage.setItem("local:pi_ocr_url", ocrUrl);
   browser.runtime.sendMessage({ type: "set_language", language: lang }).catch(() => {});
+  browser.runtime.sendMessage({ type: "set_ocr_url", url: ocrUrl }).catch(() => {});
   browser.runtime.sendMessage({ type: "reconnect" }).catch(() => {});
   setSettingsStatus("Saved — reconnecting…", "ok");
   setTimeout(closeSettings, 800);

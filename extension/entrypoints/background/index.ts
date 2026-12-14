@@ -101,6 +101,11 @@ export default defineBackground({
       return (await storage.getItem<string>("local:pi_language")) ?? "auto";
     }
 
+    /** OCR service base URL for PDF processing (empty = not configured). */
+    async function getOcrUrl(): Promise<string> {
+      return (await storage.getItem<string>("local:pi_ocr_url")) ?? "";
+    }
+
     // Localized prompt for the summarize button. The canned text masquerades as a
     // user message, so under "auto" the model would follow the TEMPLATE language
     // (English) instead of the user's - explicitly defer to the page language there.
@@ -239,6 +244,9 @@ export default defineBackground({
           // Sync the saved language preference so the bridge applies it on connect.
           const lang = await getLanguage();
           if (ws === sock) send({ type: "set_language", language: lang });
+          // Sync the OCR service URL so PDF processing works immediately.
+          const ocrUrl = await getOcrUrl();
+          if (ws === sock) send({ type: "set_ocr_url", url: ocrUrl });
           // Fetch the model list so the settings picker is populated on connect.
           if (ws === sock) send({ type: "list_models" });
         };
@@ -607,6 +615,64 @@ export default defineBackground({
       }
     }
 
+    /** Markers the content script returns for media it cannot fetch itself. A
+     *  content script on Chrome's PDF/image viewer page has the viewer's origin,
+     *  so fetching the media URL from there is cross-origin and blocked; and
+     *  file:// URLs cannot be fetched from pages at all. One entry per kind. */
+    const MEDIA_MARKERS = [
+      { url: "PI_PDF_URL_V1::", bytes: "PI_PDF_V1::", file: "PI_PDF_FILE_V1::", label: "PDF", a: "a PDF" },
+      { url: "PI_IMAGE_URL_V1::", bytes: "PI_IMAGE_V1::", file: "PI_IMAGE_FILE_V1::", label: "image", a: "an image" },
+    ] as const;
+    const MEDIA_FETCH_TIMEOUT_MS = 60_000;
+
+    /** Fetch http(s) media here under the extension's host permissions (no CORS
+     *  limits, cookies travel for authed sources) and rewrite the marker to the
+     *  base64 form the bridge expects. data: URLs pass through as the base64 form;
+     *  file:// URLs become a file marker — the bridge (a local process) reads
+     *  those from disk directly. */
+    async function resolveMarkers(
+      content: Array<{ type: string; text?: string }>,
+    ): Promise<{ content: Array<{ type: string; text?: string }>; isError?: boolean }> {
+      const block = content.find(
+        (b) => b.type === "text" && typeof b.text === "string" && MEDIA_MARKERS.some((m) => b.text!.startsWith(m.url)),
+      );
+      if (!block || typeof block.text !== "string") return { content };
+      const marker = MEDIA_MARKERS.find((m) => block.text!.startsWith(m.url))!;
+      const url = block.text.slice(marker.url.length).trim();
+
+      if (url.startsWith("data:") || url.startsWith("file:")) {
+        block.text = `${url.startsWith("data:") ? marker.bytes : marker.file}${url}`;
+        return { content };
+      }
+      if (!/^https?:/i.test(url)) {
+        return { content: [{ type: "text", text: `❌ Unsupported ${marker.label} URL: ${url}` }], isError: true };
+      }
+      try {
+        // Bound the download: a hung server would otherwise stall the tool call forever.
+        const r = await fetch(url, { credentials: "include", signal: AbortSignal.timeout(MEDIA_FETCH_TIMEOUT_MS) }).catch((err: unknown) => {
+          throw (err as Error).name === "TimeoutError" ? new Error(`no response within ${MEDIA_FETCH_TIMEOUT_MS / 1000}s`) : err;
+        });
+        if (!r.ok) throw new Error(`HTTP ${r.status} ${r.statusText}`);
+        const ctype = r.headers.get("content-type") ?? "";
+        if (ctype.includes("text/html")) throw new Error(`the URL returned a web page, not ${marker.a}`);
+        block.text = `${marker.bytes}${arrayBufferToBase64(await r.arrayBuffer())}`;
+        return { content };
+      } catch (err) {
+        return { content: [{ type: "text", text: `❌ Failed to fetch ${marker.label}: ${(err as Error).message}` }], isError: true };
+      }
+    }
+
+    /** Chunked ArrayBuffer → base64 (FileReader is unavailable in service workers). */
+    function arrayBufferToBase64(buf: ArrayBuffer): string {
+      const bytes = new Uint8Array(buf);
+      let binary = "";
+      const CHUNK = 0x8000;
+      for (let i = 0; i < bytes.length; i += CHUNK) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+      }
+      return btoa(binary);
+    }
+
     async function forwardToolCall(toolCallId: string, toolName: string, args: Record<string, unknown>) {
       try {
         // ── Navigation (handled directly by background, not content script) ──
@@ -678,11 +744,12 @@ export default defineBackground({
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         if (!tab?.id) throw new Error("No active tab");
         const resp = await messageContentScript(tab.id, { type: "execute_tool", toolCallId, toolName, args });
+        const resolved = await resolveMarkers(resp?.content ?? [{ type: "text", text: "No result" }]);
         send({
           type: "tool_result",
           toolCallId,
-          content: resp?.content ?? [{ type: "text", text: "No result" }],
-          isError: resp?.isError ?? false,
+          content: resolved.content,
+          isError: resp?.isError ?? resolved.isError ?? false,
         });
       } catch (err) {
         send({
@@ -872,6 +939,16 @@ export default defineBackground({
           patch({ language: lang });
           if (ws?.readyState === WebSocket.OPEN) {
             send({ type: "set_language", language: lang });
+          }
+          sendResponse(true);
+          break;
+        }
+
+        case "set_ocr_url": {
+          const url = (msg.url as string || "").trim();
+          await storage.setItem("local:pi_ocr_url", url);
+          if (ws?.readyState === WebSocket.OPEN) {
+            send({ type: "set_ocr_url", url });
           }
           sendResponse(true);
           break;
