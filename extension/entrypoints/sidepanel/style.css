@@ -325,6 +325,9 @@ textarea:focus-visible, .input:focus-visible { outline: none; }
   color: var(--fg-2);
 }
 .msg.tool.error .tool-section.result pre { color: var(--danger); }
+/* Live output of a running tool (e.g. PDF OCR streaming in) */
+.tool-section.live .tool-section-title { color: var(--accent); }
+.tool-details pre.tool-live { max-height: 260px; }
 
 /* ─── Reasoning ("thinking") blocks ────────────────────────────── */
 .msg.reasoning {

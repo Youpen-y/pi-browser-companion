@@ -520,6 +520,8 @@ function renderToolRow(el: HTMLElement, msg: ChatMessage) {
     t = { name: name || "tool", status: "done", startedAt: msg.timestamp };
   }
   const expanded = expandedTools.has(msg.id);
+  // A running tool that streams output (e.g. PDF OCR) shows it live, expanded, until it finishes.
+  const live = t.status === "running" && !!t.result;
   const sig = JSON.stringify([t.name, t.status, t.args, t.result, t.imageCount, t.durationMs, expanded]);
   if (el.dataset.sig === sig) return;
   el.dataset.sig = sig;
@@ -529,7 +531,10 @@ function renderToolRow(el: HTMLElement, msg: ChatMessage) {
   // The lead icon doubles as status: spinner while running, alert on error, else the tool's glyph.
   const lead = t.status === "running" ? LoaderCircle : t.status === "error" ? CircleAlert : meta.icon;
 
-  el.className = `msg tool ${t.status}${expanded ? " expanded" : ""}`;
+  el.className = `msg tool ${t.status}${expanded || live ? " expanded" : ""}`;
+  // Keep the live view pinned to the newest text unless the user scrolled up to read.
+  const oldLive = el.querySelector<HTMLElement>(".tool-live");
+  const stickToBottom = !oldLive || oldLive.scrollHeight - oldLive.scrollTop - oldLive.clientHeight < 24;
   setChildren(el,
     h("div", { class: "tool-row", role: "button", tabindex: "0", "aria-expanded": String(expanded) },
       h("span", { class: "tool-status" }, icon(lead, 14, 2)),
@@ -538,12 +543,17 @@ function renderToolRow(el: HTMLElement, msg: ChatMessage) {
       t.durationMs !== undefined ? h("span", { class: "tool-dur" }, formatDuration(t.durationMs)) : null,
       h("span", { class: "tool-caret" }, icon(ChevronDown, 14, 2)),
     ),
-    expanded
+    expanded || live
       ? h("div", { class: "tool-details" },
-          t.args && Object.keys(t.args).length
+          expanded && t.args && Object.keys(t.args).length
             ? h("div", { class: "tool-section" },
                 h("div", { class: "tool-section-title" }, "Input"),
                 h("pre", {}, JSON.stringify(t.args, null, 2)))
+            : null,
+          live
+            ? h("div", { class: "tool-section live" },
+                h("div", { class: "tool-section-title" }, "Live output"),
+                h("pre", { class: "tool-live" }, t.result))
             : null,
           t.status !== "running"
             ? h("div", { class: "tool-section result" },
@@ -553,6 +563,8 @@ function renderToolRow(el: HTMLElement, msg: ChatMessage) {
         )
       : null,
   );
+  const liveEl = el.querySelector<HTMLElement>(".tool-live");
+  if (liveEl && stickToBottom) liveEl.scrollTop = liveEl.scrollHeight;
 }
 
 /** `mcp__<server>__<tool>` (pi's naming for MCP tools) → "server · tool". */

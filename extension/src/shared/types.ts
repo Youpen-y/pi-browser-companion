@@ -41,6 +41,8 @@ export type BridgeToExtension =
   | { type: "message_update"; assistantMessageEvent: AssistantMessageEvent }
   | { type: "tool_call"; toolCallId: string; toolName: string; args: Record<string, unknown> }
   | { type: "tool_execution_start"; toolCallId: string; toolName: string; args: Record<string, unknown> }
+  /** Progress of a running tool (e.g. OCR text streaming in). UI-only; the end event carries the real result. */
+  | { type: "tool_execution_update"; toolCallId: string; toolName: string; result: ToolResultSummary }
   /** A tool finished. `result` is a UI-safe summary (text truncated, images counted). */
   | { type: "tool_execution_end"; toolCallId: string; toolName: string; isError: boolean; durationMs?: number; result: ToolResultSummary }
   | { type: "models"; models: ModelInfo[]; current: { provider: string; modelId: string } | null }
@@ -87,7 +89,7 @@ export interface ToolCallInfo {
   name: string;
   args?: Record<string, unknown>;
   status: "running" | "done" | "error";
-  /** UI-safe result text (empty until finished). */
+  /** UI-safe result text: while running, the tool's live output so far (if it streams any); when finished, the final summary. */
   result?: string;
   imageCount?: number;
   startedAt: number;

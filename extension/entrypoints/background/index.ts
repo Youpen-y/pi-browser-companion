@@ -386,6 +386,10 @@ export default defineBackground({
           completeToolCall(msg.toolCallId, msg.isError, msg.result, msg.durationMs);
           break;
 
+        case "tool_execution_update":
+          updateToolCall(msg.toolCallId, msg.result);
+          break;
+
         case "tool_call":
           // Forward to content script for execution. The 🔧 indicator is shown
           // via tool_execution_start above (covers every tool uniformly), so we
@@ -429,6 +433,17 @@ export default defineBackground({
         msgs.push(m);
       }
       patch({ messages: msgs });
+    }
+
+    /** Show a running tool's live output so far (e.g. OCR text streaming in). */
+    function updateToolCall(toolCallId: string, result: ToolResultSummary) {
+      const msgs = state.messages;
+      const idx = msgs.findLastIndex((m) => m.role === "tool" && m.toolCallId === toolCallId);
+      const tool = msgs[idx]?.tool;
+      if (!tool || tool.status !== "running" || tool.result === result.text) return;
+      msgs[idx] = { ...msgs[idx], tool: { ...tool, result: result.text } };
+      // No persistState(): live text is transient — the end event records the final result.
+      emitState();
     }
 
     /** Mark the tool message for `toolCallId` as finished with its result summary. */
