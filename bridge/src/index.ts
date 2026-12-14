@@ -27,6 +27,7 @@ async function main() {
   console.log(`║  Host:       ${config.host.padEnd(34)}║`);
   console.log(`║  Auth:       ${config.authToken ? "Token".padEnd(34) : "None".padEnd(34)}║`);
   console.log(`║  Agent Dir:  ${(config.agentDir ?? "~/.pi/agent").padEnd(34)}║`);
+  console.log(`║  PDF mode:   ${(config.pdfMode === "auto" ? "auto (text layer, OCR fallback)" : "ocr").padEnd(34)}║`);
   console.log("╚══════════════════════════════════════════════╝");
 
   const server = new BridgeServer(config);

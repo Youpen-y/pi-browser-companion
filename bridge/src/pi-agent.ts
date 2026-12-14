@@ -48,12 +48,14 @@ async function loadPiMcpConfigLoader(): Promise<McpConfigLoader | null> {
 import type { BridgeConfig } from "./config.js";
 import { buildPageSystemPrompt } from "./context.js";
 import type { ModelInfo, PageContext } from "./types.js";
-import { processPdfBytes, base64ToPdfBytes, buildPdfSummary } from "./pdf.js";
+import { processPdf, bytesFromBase64, bytesFromFileUrl, buildPdfSummary, type PageSpec, type ReadProgress, DEFAULT_PAGE_WINDOW } from "./pdf.js";
+import { processImageViaOcr } from "./ocr-service.js";
 
 // ── Safe local file read (hard path filtering) ──────────────────────────
 import { readFile, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve, basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** Max bytes returned in one read (protects the model's context budget). */
 const READ_MAX_BYTES = 500_000;
@@ -62,6 +64,26 @@ const READ_MAX_BYTES = 500_000;
 function resolveReadPath(p: string): string {
   const expanded = p.startsWith("~") ? homedir() + p.slice(1) : p;
   return resolve(expanded);
+}
+
+/** Live text for a tool's streaming view while a PDF is being read: progress line + pages so far + the page being OCR'd. */
+function pdfLiveText(p: ReadProgress, source: string): string {
+  const elapsed = Math.round((Date.now() - p.startedAt) / 1000);
+  const done = p.textLayerPages.length;
+  const where =
+    p.page !== null
+      ? ` — OCR page ${p.index}/${p.total} (page ${p.page} of ${p.totalPages}), ${elapsed}s`
+      : p.total === 0
+        ? done ? ` — ${done} page(s) from the text layer, no OCR needed` : " — all pages already cached"
+        : ` — preparing page ${Math.min(p.index + 1, p.total)}/${p.total}${done ? ` (${done} from text layer)` : ""}`;
+  const body = [...p.pagesText]
+    .sort((a, b) => a[0] - b[0])
+    .map(([n, text]) => `## Page ${n}\n\n${text || "_(no text found)_"}`);
+  if (p.page !== null) body.push(`## Page ${p.page} ⏳\n\n${p.partialText}`);
+  const joined = body.join("\n\n");
+  const kept = joined.length > 9_000 ? `… (earlier text omitted) …\n\n${joined.slice(-9_000)}` : joined;
+  const head = p.total === 0 ? `📖 Reading PDF (${source})` : `⏳ OCR in progress (${source})`;
+  return `${head}${where}${kept ? `\n\n${kept}` : ""}`;
 }
 
 /** Return a reason if the path is sensitive, else null. Exported for tests. */
@@ -182,6 +204,7 @@ export class PiAgent {
   private lastPageUrl: string | undefined;
   /** Reply language preference ("auto" = follow user/page language). */
   private language = "auto";
+  private ocrUrl: string | undefined;
 
   constructor(options: PiAgentOptions) {
     this.options = options;
@@ -464,6 +487,11 @@ export class PiAgent {
     this.language = (language || "").trim() || "auto";
   }
 
+  /** Set the OCR service base URL used for PDF processing ("" disables it). */
+  setOcrUrl(url: string): void {
+    this.ocrUrl = (url || "").trim() || undefined;
+  }
+
   /** List models that have auth configured (drives the settings model picker). */
   getAvailableModels(): ModelInfo[] {
     if (!this.modelRegistry) return [];
@@ -517,33 +545,101 @@ export class PiAgent {
     const forward = this.options.forwardToolCall;
     const pending = this.pendingTools;
 
+    // How PDFs are read (PI_CHROME_PDF_MODE), for the tool's description.
+    const autoPdf = this.config.pdfMode === "auto";
+    const pdfDescription = autoPdf
+      ? `PDF pages are read from the PDF's own text layer when it has one (fast, exact); pages without one (scans, photos) are OCR'd by the user's OCR service (10–40s each). Only the requested pages are read — ${DEFAULT_PAGE_WINDOW} by default; the result reports the total page count. `
+      : `For PDFs, only the requested pages are OCR'd by the user's OCR service — ${DEFAULT_PAGE_WINDOW} pages by default — because OCR takes 10–40s per page; the result reports the total page count. `;
+    const pdfGuideline = autoPdf
+      ? "Works on PDFs and on pages that are a single image. The result says how each page was read and how many pages exist: when pages came from the text layer, reading more with `pages` is fast; otherwise warn the user that a long PDF takes a while."
+      : "Works on PDFs and on pages that are a single image: content is OCR'd (10–40s per PDF page). Without `pages` only the first few PDF pages are read — the result says how many pages exist; request others with `pages` only when needed, and warn the user that a long PDF takes a while.";
+
     type ToolResult = {
       content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[];
       details: unknown;
       isError?: boolean;
     };
 
-    /** Marker the content script prepends to a text block when the page is a PDF,
-     *  so the bridge can fetch+parse it via clawpdf instead of returning garbage. */
-    const PDF_MARKER = "PI_PDF_V1::";
+    /** Markers the extension uses for media it can't hand over directly (the
+     *  content script can't fetch bytes — viewer origins block it and file://
+     *  pages can't be fetched at all — so the background or the bridge does):
+     *  - PI_<KIND>_V1::<base64 or data URL> — the background fetched the bytes (http/https)
+     *  - PI_<KIND>_FILE_V1::<file URL>       — a local file; the bridge reads it from disk
+     *  with KIND = PDF (a document, OCR'd page by page) or IMAGE (one image). */
+    const MEDIA_MARKERS = {
+      pdf: { bytes: "PI_PDF_V1::", file: "PI_PDF_FILE_V1::", label: "PDF" },
+      image: { bytes: "PI_IMAGE_V1::", file: "PI_IMAGE_FILE_V1::", label: "image" },
+    } as const;
 
-    /** Detect a PDF-forwarded text block and extract via clawpdf (text + fallback images). */
-    const handlePdfIfPresent = async (result: ToolResult): Promise<ToolResult> => {
+    /** Detect a media-forwarded text block and OCR it with the configured service. */
+    const handleMediaIfPresent = async (
+      result: ToolResult,
+      params: unknown,
+      signal?: AbortSignal,
+      onUpdate?: (partial: ToolResult) => void,
+    ): Promise<ToolResult> => {
       const textBlock = result.content.find((c) => c.type === "text") as
         | { type: "text"; text: string }
         | undefined;
-      if (!textBlock || !textBlock.text.startsWith(PDF_MARKER)) return result;
+      if (!textBlock) return result;
+      const media = (Object.keys(MEDIA_MARKERS) as Array<keyof typeof MEDIA_MARKERS>).find((kind) =>
+        textBlock.text.startsWith(MEDIA_MARKERS[kind].bytes) || textBlock.text.startsWith(MEDIA_MARKERS[kind].file),
+      );
+      if (!media) return result;
+      const markers = MEDIA_MARKERS[media];
+      const isFile = textBlock.text.startsWith(markers.file);
+      const payload = textBlock.text.slice((isFile ? markers.file : markers.bytes).length).trim();
+      if (!this.ocrUrl) {
+        return {
+          ...result,
+          content: [{
+            type: "text",
+            text: "❌ No OCR service configured. Set the OCR service URL in the extension settings (side panel → Settings, or the options page) to read PDFs and images.",
+          }],
+          isError: true,
+        };
+      }
+      // Stream the transcription into the panel's tool row while the OCR runs.
+      const live = (text: string) => onUpdate?.({ content: [{ type: "text", text }], details: undefined });
       try {
-        const base64 = textBlock.text.slice(PDF_MARKER.length);
-        const bytes = base64ToPdfBytes(base64);
-        const pdf = await processPdfBytes(bytes);
-        const summary = buildPdfSummary(pdf, "current page");
-        const content: ToolResult["content"] = [{ type: "text", text: summary }, ...pdf.images];
-        return { ...result, content };
+        let bytes: Uint8Array;
+        let source = "current page";
+        if (isFile) {
+          const localPath = fileURLToPath(payload);
+          const sensitive = sensitiveReason(localPath);
+          if (sensitive) throw new Error(`refusing to read ${sensitive}`);
+          bytes = await bytesFromFileUrl(payload);
+          source = localPath;
+        } else {
+          bytes = bytesFromBase64(payload);
+        }
+
+        if (media === "image") {
+          const image = await processImageViaOcr(bytes, this.ocrUrl, {
+            signal,
+            onProgress: onUpdate ? (textSoFar) => live(`⏳ OCR in progress (${source})\n\n${textSoFar}`) : undefined,
+          });
+          return {
+            ...result,
+            content: [{
+              type: "text",
+              text: `# Image OCR (${source}; ${image.width}×${image.height}, ${Math.round(image.durationMs / 1000)}s)\n\n${image.text || "_(OCR returned no text — the image may contain no readable text.)_"}`,
+            }],
+          };
+        }
+
+        const pages = (params as { pages?: PageSpec[] } | undefined)?.pages;
+        const pdf = await processPdf(bytes, this.ocrUrl, {
+          pages,
+          mode: this.config.pdfMode,
+          signal,
+          onProgress: onUpdate ? (p) => live(pdfLiveText(p, source)) : undefined,
+        });
+        return { ...result, content: [{ type: "text", text: buildPdfSummary(pdf, source) }] };
       } catch (err) {
         return {
           ...result,
-          content: [{ type: "text", text: `❌ PDF extraction failed: ${(err as Error).message}` }],
+          content: [{ type: "text", text: `❌ ${markers.label} OCR failed: ${(err as Error).message}` }],
           isError: true,
         };
       }
@@ -558,7 +654,7 @@ export class PiAgent {
       parameters: any,
       promptSnippet?: string,
       promptGuidelines?: string[],
-      postProcess?: (result: ToolResult) => Promise<ToolResult>,
+      postProcess?: (result: ToolResult, params: unknown, signal?: AbortSignal, onUpdate?: (partial: ToolResult) => void) => Promise<ToolResult>,
     ): ToolDefinition => ({
       name,
       label,
@@ -566,12 +662,12 @@ export class PiAgent {
       promptSnippet,
       promptGuidelines,
       parameters,
-      async execute(toolCallId, params, _signal, _onUpdate, _ctx) {
+      async execute(toolCallId, params, signal, onUpdate, _ctx) {
         forward(toolCallId, name, params as Record<string, unknown>);
         const result = await new Promise<ToolResult>((resolve) => {
           pending.set(toolCallId, resolve);
         });
-        return postProcess ? await postProcess(result) : result;
+        return postProcess ? await postProcess(result, params, signal ?? undefined, onUpdate) : result;
       },
     });
 
@@ -641,16 +737,47 @@ export class PiAgent {
       // ── Read Tools ────────────────────────────────────────────
       browserTool(
         "read_page_content", "Read Page Content",
-        "Read the full content of the current web page. Handles both regular HTML pages (via Readability) and PDF documents (text extraction, with automatic page-image rendering for scanned PDFs via the vision model). " +
-        "Returns cleaned article text for HTML, or extracted text + page images for PDFs.",
-        Type.Object({}, { description: "Reads the current page content (HTML or PDF)." }),
+        "Read the full content of the current web page. Handles regular HTML pages (via Readability), PDF documents and pages that are a single image — both are read by the user's OCR service (requires the OCR URL to be configured in the extension settings). " +
+        pdfDescription +
+        "Returns cleaned article text for HTML, or OCR-extracted text for PDFs and images.",
+        Type.Object(
+          {
+            pages: Type.Optional(
+              Type.Array(Type.Union([Type.Number(), Type.String()]), {
+                description: `PDF only: 1-based page numbers or \"first-last\" ranges, e.g. [3, \"6-8\"]. Omit to read the first ${DEFAULT_PAGE_WINDOW} pages. Ignored for HTML pages.`,
+              }),
+            ),
+          },
+          { description: "Reads the current page content (HTML or PDF)." },
+        ),
         "Read and analyze the current webpage's content",
         [
           "Use read_page_content when the user asks questions about page details.",
           "Use read_page_content when initial context was truncated and you need the full article.",
-          "Works on PDFs too: if the page is a PDF, text is extracted automatically; scanned PDFs get page images rendered for you.",
+          pdfGuideline,
+          "For text inside an image embedded in a page (photo, screenshot, meme), use ocr_image instead.",
         ],
-        handlePdfIfPresent,
+        handleMediaIfPresent,
+      ),
+
+      browserTool(
+        "ocr_image", "OCR Image",
+        "Read the text inside an image with the OCR service: photos of documents, screenshots, memes, infographics, scans. " +
+        "You cannot see images, so this is the only way to read text that is inside one. Pick the image by its `index` in the page's image list (see the page context), by `url` (e.g. from that list), or by a CSS `selector` of an <img>/<canvas>.",
+        Type.Object(
+          {
+            index: Type.Optional(Type.Number({ description: "1-based position in the page's image list (largest images first), as shown in the page context." })),
+            url: Type.Optional(Type.String({ description: "Image URL — absolute, or relative to the page." })),
+            selector: Type.Optional(Type.String({ description: "CSS selector matching one <img> or <canvas> element." })),
+          },
+          { description: "Reads the text inside an image via OCR. Provide exactly one of index, url or selector." },
+        ),
+        "Read text inside an image (OCR)",
+        [
+          "Use ocr_image when the user asks about text, numbers or tables that are inside an image on the page (a photo, screenshot, meme, infographic or scan).",
+          "Choose the image by `index` from the page context's image list, by `url`, or by `selector`. OCR takes 5–30s per image.",
+        ],
+        handleMediaIfPresent,
       ),
 
       browserTool(

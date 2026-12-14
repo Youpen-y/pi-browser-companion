@@ -29,7 +29,8 @@ export type ExtensionToBridge =
   | { type: "list_models" }
   | { type: "set_model"; provider: string; modelId: string }
   | { type: "set_thinking_level"; level: ThinkingLevel }
-  | { type: "set_language"; language: string };
+  | { type: "set_language"; language: string }
+  | { type: "set_ocr_url"; url: string };
 
 /** Messages from Bridge → Extension */
 export type BridgeToExtension =
@@ -43,6 +44,8 @@ export type BridgeToExtension =
   | { type: "message_update"; assistantMessageEvent: AssistantMessageEvent }
   | { type: "message_delta"; delta: string } // Convenience: text_delta shorthand
   | { type: "tool_execution_start"; toolCallId: string; toolName: string; args: Record<string, unknown> }
+  /** Progress of a running tool (e.g. OCR text streaming in). Same summary shape as the end event; UI-only. */
+  | { type: "tool_execution_update"; toolCallId: string; toolName: string; result: ToolResultSummary }
   /** A tool finished. `result` is a UI-safe summary: text is truncated and images are only counted. */
   | { type: "tool_execution_end"; toolCallId: string; toolName: string; isError: boolean; durationMs?: number; result: ToolResultSummary }
   | { type: "tool_call"; toolCallId: string; toolName: string; args: Record<string, unknown> }
@@ -94,6 +97,17 @@ export interface PageContext {
   viewport?: { width: number; height: number };
   /** OpenGraph / meta tags */
   meta?: Record<string, string>;
+  /** The largest images on the page (photos, screenshots…), biggest first — the agent can OCR them with `ocr_image`. */
+  images?: PageInfo[];
+}
+
+/** An image on the page worth telling the model about. */
+export interface PageInfo {
+  /** Absolute image URL. */
+  src: string;
+  alt?: string;
+  width: number;
+  height: number;
 }
 
 export interface ImageContent {

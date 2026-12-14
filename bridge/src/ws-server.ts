@@ -21,17 +21,21 @@ import { v4 as uuid } from "uuid";
 
 /** Max chars of tool result text forwarded to the extension UI (keeps payloads and persisted history small). */
 const TOOL_RESULT_UI_MAX_CHARS = 4000;
+/** Max chars of a running tool's live text (the newest part is what the user watches). */
+const TOOL_RESULT_UPDATE_UI_MAX_CHARS = 12_000;
 
-/** Collapse an AgentToolResult into a UI-safe summary: text only, truncated, images counted. */
-function summarizeToolResult(result: unknown): ToolResultSummary {
+/** Collapse an AgentToolResult into a UI-safe summary: text only, truncated, images counted.
+ *  `keepTail` cuts from the front instead, for live text whose newest part is at the end. */
+function summarizeToolResult(result: unknown, maxChars = TOOL_RESULT_UI_MAX_CHARS, keepTail = false): ToolResultSummary {
   const content = (result as { content?: unknown } | undefined)?.content;
   const blocks = Array.isArray(content) ? (content as { type?: string; text?: string }[]) : [];
-  const text = blocks
+  let text = blocks
     .filter((b) => b?.type === "text" && typeof b.text === "string")
     .map((b) => b.text as string)
     .join("\n");
+  if (text.length > maxChars) text = keepTail ? "…\n" + text.slice(-maxChars) : text.slice(0, maxChars) + "\n…";
   return {
-    text: text.length > TOOL_RESULT_UI_MAX_CHARS ? text.slice(0, TOOL_RESULT_UI_MAX_CHARS) + "\n…" : text,
+    text,
     imageCount: blocks.filter((b) => b?.type === "image").length,
   };
 }
@@ -339,6 +343,12 @@ export class BridgeServer {
         this.agent?.setLanguage(msg.language);
         break;
 
+      case "set_ocr_url":
+        this.agent?.setOcrUrl(msg.url);
+        console.log(`[bridge] OCR service URL ${msg.url ? `set to ${msg.url}` : "cleared"}`);
+        this.sendJson(ws, { type: "response", command: "set_ocr_url", success: true });
+        break;
+
       default:
         this.sendJson(ws, {
           type: "error",
@@ -463,6 +473,8 @@ export class BridgeServer {
   /** Log a sent message (truncated) */
   private logSend(msg: BridgeToExtension): void {
     const type = msg.type;
+    // Live tool updates arrive several times a second while a long tool streams; not worth a log line each.
+    if (type === "tool_execution_update") return;
     const detail =
       msg.type === "message_delta"
         ? `delta="${(msg as any).delta?.substring(0, 30)}"`
@@ -535,6 +547,13 @@ export class BridgeServer {
           toolCallId: event.toolCallId,
           toolName: event.toolName,
           args: event.args ?? {},
+        };
+      case "tool_execution_update":
+        return {
+          type: "tool_execution_update",
+          toolCallId: event.toolCallId,
+          toolName: event.toolName,
+          result: summarizeToolResult(event.partialResult, TOOL_RESULT_UPDATE_UI_MAX_CHARS, true),
         };
       case "tool_execution_end":
         return {

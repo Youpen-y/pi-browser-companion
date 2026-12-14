@@ -61,6 +61,15 @@ export function formatPageContext(pageContext: PageContext): string {
     parts.push(`📖 Page Content (HTML stripped for context):\n${pageContext.content.replace(/<[^>]*>/g, "")}`);
   }
 
+  // Images carry text the model cannot see (photos of documents, screenshots, memes,
+  // infographics) — list the prominent ones so it knows they exist and how to read them.
+  if (pageContext.images?.length) {
+    const lines = pageContext.images.map(
+      (img, i) => `  ${i + 1}. ${img.src} (${img.width}×${img.height}${img.alt ? `, "${img.alt.slice(0, 80)}"` : ""})`,
+    );
+    parts.push(`\n🖼️ Images on this page — you cannot see them; to read text inside one call ocr_image with its index, url or a selector:\n${lines.join("\n")}`);
+  }
+
   return parts.join("\n");
 }
 

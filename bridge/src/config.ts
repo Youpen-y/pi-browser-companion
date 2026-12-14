@@ -29,6 +29,12 @@ export interface BridgeConfig {
   maxPageContextLength: number;
   /** Log level: "debug" | "info" | "warn" | "error" */
   logLevel: string;
+  /**
+   * How PDF pages are read (default "auto"): pages with a text layer are taken
+   * straight from it (fast, exact) and only pages without one (scans, photos)
+   * are rendered and OCR'd; "ocr" renders and OCRs every page regardless.
+   */
+  pdfMode: "ocr" | "auto";
 }
 
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -40,7 +46,13 @@ const DEFAULT_CONFIG: BridgeConfig = {
   maxPageContextLength: 50_000,
   logLevel: "info",
   mcpServers: "all",
+  pdfMode: "auto",
 };
+
+/** unset or `auto` → "auto" · `PI_CHROME_PDF_MODE=ocr` → "ocr" */
+export function parsePdfMode(raw: string | undefined): "ocr" | "auto" {
+  return raw?.trim().toLowerCase() === "ocr" ? "ocr" : "auto";
+}
 
 /** unset → "all" · `PI_CHROME_MCP=off` (or none/false/0) → "off" · `PI_CHROME_MCP=a,b` → ["a","b"] */
 export function parseMcpServers(raw: string | undefined): string[] | "all" | "off" {
@@ -65,6 +77,7 @@ export function loadConfig(overrides?: Partial<BridgeConfig>): BridgeConfig {
       parseInt(process.env.PI_CHROME_MAX_CONTEXT ?? "", 10) || DEFAULT_CONFIG.maxPageContextLength,
     logLevel: process.env.PI_CHROME_LOG_LEVEL ?? DEFAULT_CONFIG.logLevel,
     mcpServers: parseMcpServers(process.env.PI_CHROME_MCP) ?? DEFAULT_CONFIG.mcpServers,
+    pdfMode: parsePdfMode(process.env.PI_CHROME_PDF_MODE),
     ...overrides,
   };
 }
