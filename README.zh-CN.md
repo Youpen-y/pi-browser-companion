@@ -11,7 +11,7 @@ https://github.com/user-attachments/assets/5f98813f-d0d6-484a-ac95-dae7d73055e0
 - **📄 总结与对话** — 提取网页正文生成摘要，围绕内容深入交流
 - **🧠 思考过程** — 模型的 reasoning 实时流入可折叠区块（思考时展开，结束后收起为"Thought for 8s"）；每次工具调用都可展开查看输入、结果与耗时
 - **🎨 修改页面** — 让 pi 调整样式、布局、视觉表现（CSS 持久化，刷新自动恢复）
-- **📑 PDF 支持** — 自动提取 PDF 文本，扫描版 PDF 渲染页面图片给视觉模型
+- **📑 PDF 与图片读取（OCR）** — PDF 逐页渲染（PDFium）、图片原样发送到用户自配的 OpenAI 兼容多模态 OCR 服务（如 llama-server + PaddleOCR-VL）；默认的 `auto` 模式下有文本层的 PDF 页直接取文本层。页面上下文会列出页内大图，agent 因此知道可以去读图里的文字
 - **📁 本地文件** — 受控的 `safe_read` / `list_dir`，硬过滤敏感路径（`~/.ssh`、`auth.json`、`.env` 等）
 - **➗ 数学公式** — KaTeX 渲染 `$...$` / `$$...$$`
 - **🌐 语言偏好** — 设置回复语言（`auto` 跟随页面，或指定 `中文`/`English`/...）
@@ -32,7 +32,7 @@ flowchart TB
 
     subgraph Bridge["Local Bridge Service (Node.js)"]
         WSS["WS Server (ws@8)"]
-        SDK["pi SDK<br>AgentSession · Custom Tools (18) · clawpdf (PDF)"]
+        SDK["pi SDK<br>AgentSession · Custom Tools (19) · clawpdf (PDF)"]
         WSS <--> SDK
     end
 
@@ -85,18 +85,19 @@ npm run build:extension   # 产物在 extension/output/chrome-mv3/
 |------|------|
 | 点击工具栏 π 图标 / `Alt+Shift+P` | 打开侧边面板 |
 | 侧边面板 📄 按钮 | 总结当前页 |
-| 侧边面板 ⚙️ 按钮 | 设置（Bridge URL、字体、语言、响应模型、页面样式管理） |
+| 侧边面板 ⚙️ 按钮 | 设置（Bridge URL、OCR 服务地址、字体、语言、响应模型、页面样式管理） |
 
 首次打开若显示未连接，点底部横幅重连，或在 ⚙️ 设置里确认 Bridge URL（默认 `ws://127.0.0.1:18731`）。
 
-## Agent 工具（18 个）
+## Agent 工具（19 个）
 
 pi 通过自定义工具与浏览器/本地交互。内置的 `read`/`bash`/`edit`/`write` 已禁用（`safe_read` 替代 `read`，其余完全禁用），agent 无法执行 shell 或修改本地文件。
 
 ### 📖 读取
 | 工具 | 功能 |
 |------|------|
-| `read_page_content` | 读页面内容（HTML 走 Readability；**PDF 自动提取，扫描件渲染图片**） |
+| `read_page_content` | 读页面内容（HTML 走 Readability；**PDF：逐页渲染 + OCR 服务提取文字**——默认前 5 页，可用 `pages` 指定；**整页即图片的页面：直接 OCR**） |
+| `ocr_image` | OCR 读取图片里的文字——按页面图片列表的 `index`、`url` 或 CSS `selector` 选中图片（文档照片、截图、表情包、信息图） |
 | `read_selection` | 读用户选中的文字 |
 | `get_page_headings` | 页面标题大纲（h1-h3） |
 | `get_page_metadata` | OpenGraph / meta 标签 |
@@ -164,7 +165,8 @@ pi-chrome-extension/
 │       ├── config.ts              # 配置 + 环境变量
 │       ├── types.ts               # WS 协议类型
 │       ├── context.ts             # 页面上下文格式化
-│       ├── pdf.ts                 # clawpdf 封装（PDF 提取）
+│       ├── ocr-service.ts          # OCR 服务客户端：上下文预算、流式请求、图片 OCR
+│       ├── pdf.ts                 # clawpdf 页面渲染 + 选页/缓存（PDF → 文字）
 │       ├── pi-agent.ts            # ★ pi SDK 集成 + 工具定义 + 系统提示
 │       ├── ws-server.ts           # ★ WebSocket 服务器
 │       └── index.ts               # 入口
@@ -191,6 +193,29 @@ pi-chrome-extension/
 | `PI_CHROME_MODEL` | 默认模型 | 由 pi 设置决定 |
 | `PI_CHROME_MAX_CONTEXT` | 页面内容最大长度 | `50000` |
 | `PI_CHROME_MCP` | agent 可用的 MCP server：`off` 或逗号分隔的名单（不设置 = mcp.json 里的全部） | 全部 |
+| `PI_CHROME_PDF_MODE` | PDF 页面读取方式：`auto` 有文本层的页直接取文本层，没有的才 OCR；`ocr` 逐页渲染后 OCR | `auto` |
+
+### OCR 服务（PDF 处理）
+
+`PI_CHROME_PDF_MODE` 决定 PDF 页面的读取方式（默认 **`auto`**）。`auto` 先直接取每页自带的文本层（原生 PDF 约 100ms/页，精确、不调用 OCR），只对文本层为空或极薄的页做 OCR；结果会告诉 agent 每页来自哪种方式，以及文本层页可以快速续读。**`ocr`** 无视文本层：每页由 clawpdf/PDFium 渲染成图片，发送到 OpenAI 兼容多模态接口（`/v1/models` + `/v1/chat/completions`，如运行 PaddleOCR-VL 的 llama-server），密集页 10–40s。
+
+字节抓取链路：content script 无法在 Chrome PDF 查看器页面（跨域）和 `file://` 页面里 fetch PDF，因此只上报 PDF 的 URL——http(s) PDF 由 background 服务工作线程在扩展 host 权限下抓取（携带 cookie）；本地 `file://` PDF 由 bridge 直接读磁盘（沿用 `safe_read` 的敏感路径黑名单）。
+
+在扩展里配置：侧边栏 ⚙️ 设置或选项页 → **OCR 服务 URL**，例如 `http://100.94.110.66:8901`。地址存在扩展本地存储，经 WebSocket（`set_ocr_url`）同步给 bridge，无需重启。未配置时 `read_page_content` 会报错并提示先配置。
+
+**图片。** 同一个服务也能读图：页面本身就是图片（直接打开的 `.jpg`/`.png`）时由 `read_page_content` 处理；网页里嵌入的图片则由 agent 调用 `ocr_image`。页面上下文会列出每页最大的几张图（URL、尺寸、alt），让看不见图的模型知道它们的存在；content script 把选择（`index` / `url` / `selector`）解析成图片 URL，background 在 host 权限下抓取字节（登录态源也可用），bridge 做 OCR 并像 PDF 一样把文字实时流进面板。
+
+**速度。** 瓶颈是 OCR 推理本身：CPU 服务上一个密集页要 10–40s，所以 bridge 把工作量控制住：
+
+- `read_page_content` 支持 `pages` 参数（1-based 页码或区间，如 `[3, "6-8"]`）。不传时只读**前 5 页**，结果会报告总页数，agent 需要时再按需索取（单次最多 30 页）。
+- 每个文档的已 OCR 页面有缓存，重读或扩大范围不会重复已完成页。
+- 页面图像大小根据服务端上报的上下文（`/v1/models` 的 `meta.n_ctx`）计算，保证图像 + 转写放得下；`max_tokens` 限制转写长度；收到 "Context size has been exceeded" 会自动减半分辨率重试。
+- 请求刻意串行：llama-server 的 `--parallel` 槽位共享同一个上下文，`prompt + max_tokens` 放不下就拒绝，并发只会互相挤占（实测 4 个并发全部被拒）。
+- 转写使用 `temperature: 0`。服务端默认采样会让模型把纯文本包装成表格标记、同一页每次读法不同；贪心解码更干净且可复现（页面缓存因此稳定）。
+- 健壮性：中止对话会立即取消进行中的 OCR 请求；流式输出静默 60s 即报错丢弃而不是等满超时；服务端模型/上下文每 10 分钟重读一次；扩展下载 PDF 60s 超时。
+- OCR 进行时转写文字会实时流入面板：以 `stream: true` 调用服务，每页文字到达即转发（`tool_execution_update`，节流到约 3 次/秒），工具行在 **Live output** 区块显示当前页码、已用时间和已识别的文字。
+
+服务端的改动比客户端任何优化都有效：GPU、更多线程、更大的 `--ctx-size`（16384 足够宽裕）。
 
 ## 技术栈
 

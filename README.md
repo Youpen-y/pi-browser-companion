@@ -11,7 +11,7 @@ https://github.com/user-attachments/assets/5f98813f-d0d6-484a-ac95-dae7d73055e0
 - **📄 Summarize & chat**: extract page content, generate summaries, discuss what's on the page
 - **🧠 Thinking**: the model's reasoning streams into a collapsible block (expanded while thinking, folded to "Thought for 8s" afterwards); every tool call shows its input, result and duration
 - **🎨 Modify pages**: let pi adjust styles, layout, and visuals (CSS persists per-site, reapplied on refresh)
-- **📑 PDF support**: auto-extract PDF text; scanned PDFs render page images for the vision model
+- **📑 PDF & image reading via OCR**: PDF pages are rendered (PDFium) and images are sent as is to a user-configured OpenAI-compatible multimodal OCR service (e.g. llama-server + PaddleOCR-VL) — or, by default (`auto` mode), taken straight from the PDF's text layer when it has one; the agent is told which images a page contains so it can read text inside them
 - **📁 Local files**: controlled `safe_read` / `list_dir` with hard filtering of sensitive paths (`~/.ssh`, `auth.json`, `.env`, …)
 - **➗ Math**: KaTeX renders `$...$` / `$$...$$`
 - **🌐 Language**: set the reply language (`auto` to follow the page, or `中文` / `English` / …)
@@ -32,7 +32,7 @@ flowchart TB
 
     subgraph Bridge["Local Bridge Service (Node.js)"]
         WSS["WS Server (ws@8)"]
-        SDK["pi SDK<br>AgentSession · Custom Tools (18) · clawpdf (PDF)"]
+        SDK["pi SDK<br>AgentSession · Custom Tools (19) · clawpdf (PDF)"]
         WSS <--> SDK
     end
 
@@ -85,18 +85,19 @@ npm run build:extension   # output in extension/output/chrome-mv3/
 |--------|--------|
 | Click the π icon / `Alt+Shift+P` | open the side panel |
 | 📄 button | summarize the current page |
-| ⚙️ button | settings (Bridge URL, font, language, response model, page-style management) |
+| ⚙️ button | settings (Bridge URL, OCR service URL, font, language, response model, page-style management) |
 
 If it shows disconnected on first open, click the banner to reconnect, or check the Bridge URL in ⚙️ (default `ws://127.0.0.1:18731`).
 
-## Agent tools (18)
+## Agent tools (19)
 
 pi interacts with the browser / local FS through custom tools. The built-in `read` / `bash` / `edit` / `write` are disabled (`safe_read` replaces `read`; the rest are fully off), so the agent cannot run a shell or modify local files.
 
 ### 📖 Read
 | Tool | What it does |
 |------|--------------|
-| `read_page_content` | read page content (HTML via Readability; **PDF auto-extracted, scanned docs get page images**) |
+| `read_page_content` | read page content (HTML via Readability; **PDFs: pages rendered + OCR'd by the configured OCR service** — first 5 pages unless `pages` is given; **pages that are a single image: OCR'd**) |
+| `ocr_image` | OCR the text inside an image — pick it by `index` from the page's image list, `url`, or CSS `selector` (photos of documents, screenshots, memes, infographics) |
 | `read_selection` | read the user's selected text |
 | `get_page_headings` | page heading outline (h1–h3) |
 | `get_page_metadata` | OpenGraph / meta tags |
@@ -164,7 +165,8 @@ pi-chrome-extension/
 │       ├── config.ts              # config + env vars
 │       ├── types.ts               # WS protocol types
 │       ├── context.ts             # page-context formatting
-│       ├── pdf.ts                 # clawpdf wrapper (PDF extraction)
+│       ├── ocr-service.ts          # OCR service client: context budget, streaming requests, image OCR
+│       ├── pdf.ts                 # clawpdf page rendering + page selection/cache (PDF → text)
 │       ├── pi-agent.ts            # ★ pi SDK integration + tools + system prompt
 │       ├── ws-server.ts           # ★ WebSocket server
 │       └── index.ts               # entry
@@ -191,6 +193,29 @@ pi-chrome-extension/
 | `PI_CHROME_MODEL` | default model | from pi settings |
 | `PI_CHROME_MAX_CONTEXT` | max page content length | `50000` |
 | `PI_CHROME_MCP` | MCP servers the agent may use: `off`, or a comma-separated allow-list (unset = all servers in mcp.json) | all |
+| `PI_CHROME_PDF_MODE` | How PDF pages are read: `auto` takes a page's text layer when it has one and OCRs only pages without; `ocr` renders and OCRs every page | `auto` |
+
+### OCR service (PDF processing)
+
+`PI_CHROME_PDF_MODE` selects how PDF pages are read (default **`auto`**). `auto` first takes each selected page's own text layer when it has one (born-digital PDFs: ~100ms per page, exact, no OCR calls) and OCRs only pages whose layer is empty or thin; the result tells the agent which pages came from which, and that reading more text-layer pages is fast. **`ocr`** ignores the text layer: every page is rendered to an image (clawpdf/PDFium) and sent to an OpenAI-compatible multimodal endpoint (`/v1/models` + `/v1/chat/completions`, e.g. llama-server running PaddleOCR-VL) — 10–40s per dense page.
+
+Byte fetching: content scripts can't fetch PDFs from Chrome's PDF-viewer origin (cross-origin) or from `file://` pages, so the content script reports the PDF's URL; the background service worker fetches http(s) PDFs under the extension's host permissions (cookies travel), and local `file://` PDFs are read from disk by the bridge (with the same sensitive-path blocklist as `safe_read`).
+
+Configure it in the extension: ⚙️ settings (side panel) or the options page → **OCR service URL**, e.g. `http://100.94.110.66:8901`. The URL is stored in the extension's local storage and synced to the bridge over the WebSocket (`set_ocr_url`); no bridge restart is needed. Without it, `read_page_content` returns an error asking to configure the service.
+
+**Images.** The same service reads images: a page that *is* an image (a directly opened `.jpg`/`.png`) is handled by `read_page_content`, and for images embedded in a page the agent calls `ocr_image`. The page context lists the largest images on every page (URL, size, alt) so the model — which cannot see images — knows they exist; the content script resolves the pick (`index` / `url` / `selector`) to an image URL, the background fetches the bytes under its host permissions (so logged-in sources work), and the bridge OCRs them, streaming the text into the panel like PDFs do.
+
+**Speed.** OCR inference dominates: a dense page takes 10–40s on a CPU server, so the bridge keeps the work bounded:
+
+- `read_page_content` takes a `pages` argument (1-based numbers or ranges, e.g. `[3, "6-8"]`). Without it only the **first 5 pages** are read, and the result reports the total page count so the agent can ask for more only when needed (at most 30 pages per call).
+- OCR'd pages are cached per document, so re-reading or extending a selection never repeats finished pages.
+- Each page image is sized from the server's reported context (`/v1/models` → `meta.n_ctx`) so the image plus its transcription fits; `max_tokens` caps the transcription, and a "Context size has been exceeded" reply triggers an automatic retry at half the resolution.
+- Requests are sequential on purpose: llama-server shares one context across its `--parallel` slots and rejects requests whose `prompt + max_tokens` doesn't fit, so concurrency only starves requests (measured: 4 in flight, all rejected).
+- Transcriptions use `temperature: 0`. With the server's default sampling the model tends to dress plain text up as table markup and reads the same page differently every run; greedy decoding is both cleaner and reproducible (so the page cache is stable).
+- Robustness: aborting the turn cancels the in-flight OCR request immediately; a stream that falls silent for 60s is dropped with an error instead of waiting out the full timeout; the server's model id / context is re-read every 10 minutes; the extension's download of the PDF times out after 60s.
+- While OCR runs, the transcription streams into the panel: the service is called with `stream: true`, each page's text is forwarded as it arrives (`tool_execution_update`, throttled to ~3 updates/s), and the tool row shows it under **Live output** with the current page and elapsed time.
+
+Server-side changes matter more than anything client-side: a GPU, more threads, and a larger `--ctx-size` (16384 leaves ample room) are the real speedups.
 
 ## Tech stack
 
