@@ -64,13 +64,16 @@ function resolveReadPath(p: string): string {
   return resolve(expanded);
 }
 
-/** Return a reason if the path is sensitive, else null. */
-function sensitiveReason(absPath: string): string | null {
-  const home = homedir();
+/** Return a reason if the path is sensitive, else null. Exported for tests. */
+export function sensitiveReason(absPath: string): string | null {
+  // Normalize separators — on Windows homedir()/resolve() produce backslashes,
+  // which would otherwise defeat the ~/.ssh and ~/.gnupg prefix checks.
+  const home = homedir().replace(/\\/g, "/");
+  const p = absPath.replace(/\\/g, "/");
   const base = basename(absPath).toLowerCase();
   if (base === "auth.json") return "auth.json (API keys)";
-  if (absPath === `${home}/.ssh` || absPath.startsWith(`${home}/.ssh/`)) return "~/.ssh/ (private keys)";
-  if (absPath === `${home}/.gnupg` || absPath.startsWith(`${home}/.gnupg/`)) return "~/.gnupg/ (GPG keys)";
+  if (p === `${home}/.ssh` || p.startsWith(`${home}/.ssh/`)) return "~/.ssh/ (private keys)";
+  if (p === `${home}/.gnupg` || p.startsWith(`${home}/.gnupg/`)) return "~/.gnupg/ (GPG keys)";
   if (base === ".env" || base.endsWith(".env")) return ".env (environment secrets)";
   if (/^(id_rsa|id_ed25519|id_ecdsa|id_dsa)$/.test(base) || base.endsWith(".pem") || base.endsWith(".key"))
     return "private key file";
